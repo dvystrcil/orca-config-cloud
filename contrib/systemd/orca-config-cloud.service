@@ -1,0 +1,16 @@
+# orca-config-cloud: sync OrcaSlicer user presets with your git store.
+# Safe while Orca runs: incoming changes wait until Orca is closed.
+# Remote in ~/.config/orca-config-cloud/sync.env. Logs: journalctl --user -u orca-config-cloud
+# No OnFailure alert on purpose: the store is unreachable whenever the laptop is away from home.
+[Unit]
+Description=Sync OrcaSlicer presets with the self-hosted git store
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/orca-config-cloud/sync.env
+Environment="GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=10"
+# where you cloned this repo
+WorkingDirectory=%h/path/to/orca-config-cloud
+ExecStart=/usr/bin/python3 -m orca_config_cloud sync --remote ${ORCA_CONFIG_CLOUD_REMOTE}
+Nice=10

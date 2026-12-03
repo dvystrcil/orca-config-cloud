@@ -1,0 +1,280 @@
+# orca-config-cloud (prototype)
+
+Keep OrcaSlicer user presets (filament, process and machine) in a git repository on your own
+server, not in OrcaCloud or Bambu's cloud. Each machine runs a small sync command. Every
+change becomes a commit, so every old version of every preset can be read back. Conflicts
+are settled per preset, and both versions are always kept.
+
+Status: a prototype. It has been tested on copies of a real Orca user folder (about 70
+presets) and has a full unit test suite, but it has not been used day to day yet. Use it on a
+copy first (section 3).
+
+**Requirements:** Linux, Python 3 (standard library only), the `git` CLI, and OrcaSlicer
+(flatpak or native; checked against 2.5.3, and any version that keeps presets as
+`user/<folder>/<type>/<name>.json` plus `.info` should work). Any git server you can push to over SSH (or a
+bare repo on a shared disk) works as the store.
+
+## 1. How Orca's own cloud sync works (upstream v2.5.3, read from source)
+
+Everything below was read from `OrcaSlicer/OrcaSlicer` tag `v2.5.3` (commit `40c05129f5`).
+Paths are relative to that tree. Nothing came from the closed Bambu network plugin: the
+OrcaCloud path is entirely in Orca's open (AGPL-3.0) source.
+
+**Which service.** Since 2.4.0, user presets sync to **OrcaCloud**, Orca's own service, not
+Bambu's. `create_agent_from_config` always creates the Orca cloud agent as the primary
+provider (`src/slic3r/Utils/NetworkAgentFactory.cpp:208-235`). The Bambu agent (`BBLCloudServiceAgent`,
+which wraps the closed plugin) is only added when `cloud_providers` contains `bbl`. All the preset sync code is in
+`src/slic3r/Utils/OrcaCloudServiceAgent.cpp`, which was introduced in v2.4.0. The client
+shows a notice to users upgrading from before 2.4.0 that syncing moved off Bambu Cloud
+(`src/slic3r/GUI/GUI_App.cpp:1158`).
+
+**Endpoints** (`OrcaCloudServiceAgent.cpp:89-122`):
+
+| Purpose | Request |
+|---|---|
+| health (no auth) | `GET {api}/api/v1/health` |
+| pull changes | `GET {api}/api/v1/sync/pull[?cursor=<next_cursor>]`, 410 = cursor too old, full resync (`:1431-1502`) |
+| create / update | `POST {api}/api/v1/sync/push` body `{id, name, content, original_updated_time?}` (`:1504-1595`) |
+| overwrite after conflict | `POST {api}/api/v1/sync/force-push` |
+| delete | `DELETE {api}/api/v1/sync/delete?resource=profiles&id=<uuid>` (`:1402-1426`) |
+| subscribed bundles | `GET {api}/api/v1/subscriptions` (expects `{"data":[...]}`, `:3269-3320`) |
+| login page (WebView) | `{cloud}/orcaslicer-login` (`:3084-3091`) |
+| tokens | `POST {auth}/auth/v1/token?grant_type=pkce` / `?grant_type=refresh_token`, `POST {auth}/auth/v1/logout` (`OrcaCloudServiceAgent.hpp:55-61`, `.cpp:715-754`, `:2005-2060`) |
+
+Defaults: `api.orcaslicer.com`, `auth.orcaslicer.com`, `cloud.orcaslicer.com`, and a
+Supabase publishable key sent as the `apikey` header.
+
+**Auth.** Supabase GoTrue with PKCE. The login WebView asks the app for
+`get_login_cmd` (`src/slic3r/GUI/WebUserLoginDialog.cpp:369`). The agent answers with the PKCE
+challenge, state and a `http://localhost:41172/callback` redirect (`build_login_cmd`, `:901-944`).
+The page posts back `user_login` with either `{code, state}`, which is exchanged with the code
+verifier at `/auth/v1/token?grant_type=pkce` (`:715-754`, `:768-788`), or with the tokens
+themselves (flat `access_token`/`user_id`, `:790-796`). After that, requests carry
+`Authorization: Bearer <JWT>` and `apikey`. The token is refreshed 15 minutes before the
+JWT `exp` (`:1845-1870`, `:1943-1972`). The refresh token is kept in the OS secret store or
+an encrypted file (`persist_user_secret`).
+
+**What triggers a sync** (`src/slic3r/GUI/GUI_App.cpp`):
+- At startup, `start_sync_user_preset()` runs, but only if `sync_user_preset == "true"`
+  (`:1118-1129`). That option defaults to false (`src/libslic3r/AppConfig.cpp:584-585`).
+- The function returns immediately in **stealth mode** (`:7997-8000`), and logging in is
+  blocked in stealth mode too (`:5555-5566`).
+- The sync thread pulls once (`get_setting_list2` and then `reload_settings`). After that, every 60 s
+  (`tick_tock % 120` at 500 ms, `:8128`) it pushes each user preset with `sync_preset()`
+  (`:7541-7694`), processes queued deletes, and syncs subscribed bundles.
+- Only the values that differ from the parent system preset are uploaded
+  (`get_differed_values_to_update`). Payloads are limited to 1 MB.
+- Conflicts use optimistic concurrency on `updated_time`. A 409 response carries
+  `code` -1 (newer in the cloud), -2 (duplicate id/name) or -3 (deleted in the cloud), and
+  the GUI offers Pull or Force-push (`:5886-6070`).
+
+**Files on disk.** Presets are stored as `user/<preset_folder>/{filament,process,machine}/<name>.json`.
+`preset_folder` is empty, which means `default`, when logged out (`src/libslic3r/PresetBundle.cpp:898-902`).
+After login it becomes the cloud `user_id`, and existing `default` presets can be copied
+there (`GUI_App.cpp:7286-7461`). Each preset has a `<name>.info` next to it, written by
+`Preset::save_info` (`src/libslic3r/Preset.cpp:734-758`). Its fields are `sync_info`
+(`create`/`update`/`delete`/`hold`), `user_id`, `setting_id` (the cloud profile id: a
+UUIDv5 of `user_id/name`, `OrcaCloudServiceAgent.cpp:555-571`), `base_id` (the setting_id
+of the system parent) and `updated_time` (the cloud's OCC timestamp). The cursor is stored
+in `user/<user_id>/sync_state`. Every preset file write takes `flock(<data_dir>/user.lock)`
+(`Preset.cpp:146-149`, `src/libslic3r/InstanceLock.cpp:32-54`). That lock is held only for a few
+milliseconds around each read or write, so it does **not** show whether Orca is running.
+
+**Is the server configurable? Yes, without a source patch.** `configure_urls()`
+(`OrcaCloudServiceAgent.cpp:573-600`, called from `NetworkAgentFactory.cpp:225`) reads the
+AppConfig keys **`orca_api_url`, `orca_auth_url`, `orca_cloud_url`, `orca_pub_key`**.
+These are plain keys in the `app` section of `OrcaSlicer.conf`. There is no environment
+variable for them; the only env var is `ORCA_LOOPBACK_PORT` for the login callback port.
+
+## 2. The choice: B, an Orca-independent preset sync to a git store you own
+
+Option A, using Orca's own sync, is **feasible without patching Orca**: run a compatible
+server and set the four `orca_*_url` keys. This project does not do that, for these reasons:
+
+1. **It needs stealth mode off.** Cloud sync and login are both gated on it (above), and
+   many users run with `stealth_mode = true`. Turning it off also turns on Orca's other calls home: the
+   preset/version updater runs on startup when stealth is off (`GUI_App.cpp:1135-1144`).
+   That works against the point of the exercise.
+2. **The server would include an auth server.** It needs a GoTrue-compatible PKCE token
+   endpoint with rotating refresh tokens, JWTs and a login web page shown inside Orca. That is
+   security-sensitive code to own, for a single user.
+3. **The protocol is young and changing.** It was added in 2.4.0 (2026), and the 409 codes,
+   bundles and plugins endpoints all moved between 2.4 and 2.5. A private server would have
+   to follow every Orca release. A logged-in session also calls `/api/v1/subscriptions`,
+   `/api/v1/plugins/*`, `/api/v1/printers` and the web-session handoff, so those would need
+   stubs too.
+4. **OrcaCloud keeps no history.** It is last-writer-wins with a Force-push button. The
+   goal here is owning your presets, and a git store adds full history on top.
+
+Option B works today with stealth mode on, logged out, on `user/default`, and on any Orca
+version that keeps the `.json`/`.info` layout. A remains a documented phase 2 (section 7).
+
+```mermaid
+flowchart LR
+  subgraph laptop
+    O1[OrcaSlicer<br/>user/default/*.json+.info] <-- "scan (any time)<br/>write (only when Orca closed,<br/>under user.lock)" --> S1[orca-config-cloud sync]
+  end
+  subgraph desktop
+    O2[OrcaSlicer] <--> S2[orca-config-cloud sync]
+  end
+  S1 <-- "git fetch / push<br/>(never force)" --> G[(git store on own server<br/>presets/type/name.json+.info<br/>one commit per sync)]
+  S2 <--> G
+```
+
+### What is synced
+- **Synced:** `user/<folder>/{filament,process,machine}/<name>.json`, copied byte for byte,
+  plus the **portable** part of each `.info`, which is `base_id` only. `user_id`,
+  `setting_id`, `sync_info` and `updated_time` are per-account cloud bookkeeping, so they
+  are never copied between machines. On write, the local machine's own values are kept.
+- **Not synced:** `OrcaSlicer.conf` (rewritten constantly), `system/` vendor libraries,
+  caches, logs, `user_backup-*`, bundle folders (`_local/`), hidden and temp files, and
+  Syncthing `*.sync-conflict-*` files. The Syncthing leftovers are listed in the output
+  instead.
+
+### Sync rules (per preset; `orca_config_cloud/plan.py`)
+A three-way comparison of *base* (what this machine last synced, `state/base.json`),
+*local* and *store*:
+
+| local vs base | store vs base | result |
+|---|---|---|
+| changed | same | push to store |
+| same | changed | write locally (when Orca is closed) |
+| changed | changed, equal | nothing to do |
+| changed | changed, different | **conflict, keep both**: this machine's version keeps the name, and the store's version is kept as `<name> (conflict <device> <UTC stamp>)` on both sides |
+| deleted | same | delete in the store (the history keeps it) |
+| same | deleted | delete locally (a backup copy is kept) |
+| deleted | edited | the edit wins, nothing is dropped |
+| edited | deleted | the edit wins |
+
+### Safety while Orca is running
+- Reading (scan and push) is safe at any time. Orca writes atomically
+  (`write_file_atomically`), and the scan takes `user.lock`.
+- **Incoming changes are written only when no OrcaSlicer process is running.** It checks
+  `/proc/*/cmdline`; the flatpak shows up as `/app/bin/orca-slicer`. Orca keeps presets in
+  memory and would overwrite an external write with its stale copy on the next save. When
+  Orca is running, incoming changes are reported as `waiting`, and their base is not moved,
+  so they are applied on a later sync and are never mistaken for a local delete.
+- Writes happen under Orca's own `flock(user.lock)`, use a temp file and rename, check
+  that the file still has the content the plan was made from (otherwise the preset is
+  skipped until the next run), and copy the old version to `state/backups/<time>/` first.
+- The store is never force-pushed. If another machine pushed in between, the sync fetches
+  and plans again, up to 3 times.
+- `--target-is-copy` (no process check) is refused for the live Orca folders
+  (`~/.var/app/com.orcaslicer.OrcaSlicer`, `~/.config/OrcaSlicer`).
+
+## 3. Running it against a copy
+
+```bash
+SCRATCH=$(mktemp -d)
+cp -a ~/.var/app/com.orcaslicer.OrcaSlicer/config/OrcaSlicer "$SCRATCH/laptop"   # read-only use of the real dir
+git init -q --bare -b main "$SCRATCH/store.git"                                   # stand-in for the server
+mkdir -p "$SCRATCH/desktop/user/default"
+
+cd orca-config-cloud   # this repo
+COMMON="--remote $SCRATCH/store.git --target-is-copy"
+python3 -m orca_config_cloud status --orca-dir "$SCRATCH/laptop"  --state-dir "$SCRATCH/st-l" --device laptop  $COMMON
+python3 -m orca_config_cloud sync   --orca-dir "$SCRATCH/laptop"  --state-dir "$SCRATCH/st-l" --device laptop  $COMMON
+python3 -m orca_config_cloud sync   --orca-dir "$SCRATCH/desktop" --state-dir "$SCRATCH/st-d" --device desktop $COMMON
+python3 -m orca_config_cloud log "filament/<preset name>" --orca-dir "$SCRATCH/laptop" --state-dir "$SCRATCH/st-l" --remote "$SCRATCH/store.git"
+```
+
+`--user-folder` defaults to `preset_folder` from `OrcaSlicer.conf` (`default` here).
+`--device` defaults to the hostname. `--state-dir` defaults to `~/.local/state/orca-config-cloud`.
+
+For a native (non-flatpak) install, copy `~/.config/OrcaSlicer` instead.
+
+### What has been checked (on copies only)
+- A real user folder of 68 presets (filament, process and machine). The first sync pushed
+  all 68 in 0.3 s. A second "machine" then pulled all 68, and its `.json` files were
+  byte-identical (`diff -rq`).
+- Simulated round: conflicting `filament_flow_ratio` edits to one filament on both
+  machines, a process edit on one and a machine-preset delete on the other. Result: the
+  conflict was kept as both versions on both machines, the edit and the delete propagated,
+  a backup of the deleted preset was kept, and both machines then reported `in sync`.
+- With the real Orca running (pid seen in `/proc`), a sync **without** `--target-is-copy`
+  reported the incoming preset as `waiting` and wrote nothing.
+- Afterwards, the live `user/` folder was still identical to the copy taken at the start.
+- Not yet checked: a scheduled sync over SSH between two real machines over days of use.
+
+### Tests
+`python3 -m unittest` runs **50 tests, all passing**. They cover `.info` parsing and
+rendering, scanning, conflict copies, the planner (every row of the table above, plus a
+"nothing is ever lost" property), the git store (round trip, history, deletes, race
+detection, portable `.info` only), the local writer (flock wait and timeout,
+compare-and-swap, backups, no temp files left behind), end-to-end two-machine sync (including
+the Orca-is-open deferral), and the CLI (including refusing the live dir, tested under a
+fake `$HOME`). Each of the main safety rules was checked by mutating it out; all 8 mutants
+were caught.
+
+## 4. Running it for real (a sketch)
+
+- **Store:** any git server reachable over SSH from your machines: a bare repo on a NAS or
+  server (`git init --bare presets.git`), or a self-hosted Forgejo/Gitea if you want a web UI
+  for browsing preset history. Keep the repo private: presets name your printers and hardware.
+- **Client:** run `python3 -m orca_config_cloud sync --remote ssh://…` from a systemd
+  **user** timer (below). It is safe while Orca is open. Incoming changes land on the first
+  run after Orca closes.
+- **Auth:** a per-machine SSH key with write access to that one repo. The key must work
+  without a prompt (an agent or an unencrypted deploy key), because the timer runs
+  unattended with `ssh -o BatchMode=yes`.
+
+### Installing the timer
+
+`contrib/` has a systemd user service and timer that sync every 15 minutes (and 2 minutes
+after login), plus an example environment file:
+
+```sh
+mkdir -p ~/.config/orca-config-cloud ~/.config/systemd/user
+cp contrib/sync.env.example ~/.config/orca-config-cloud/sync.env
+$EDITOR ~/.config/orca-config-cloud/sync.env             # set ORCA_CONFIG_CLOUD_REMOTE
+cp contrib/systemd/orca-config-cloud.{service,timer} ~/.config/systemd/user/
+$EDITOR ~/.config/systemd/user/orca-config-cloud.service # set WorkingDirectory to this repo
+systemctl --user daemon-reload
+systemctl --user start orca-config-cloud.service         # one sync now, to check it works
+journalctl --user -u orca-config-cloud -n 30
+systemctl --user enable --now orca-config-cloud.timer
+```
+
+The service sets `GIT_SSH_COMMAND` so that an unreachable store fails within 10 s instead
+of waiting on a password prompt. It has no `OnFailure=` alert on purpose: a laptop away
+from home can't reach the store, and that is normal. Check `journalctl` or
+`systemctl --user list-timers` to see when it last ran.
+
+## 5. Don't sync the whole Orca folder with a file-sync tool
+
+Pointing Syncthing (or a similar tool) at the whole Orca data folder produces large numbers
+of `*.sync-conflict-*` files, nearly all in `system/` (Orca's vendor libraries, which every
+machine rewrites itself) and in `OrcaSlicer.conf`. This tool syncs only `user/` presets and
+never `OrcaSlicer.conf` or `system/`, so it avoids that whole class of conflicts. Leftover
+Syncthing conflict files in `user/` are listed by `status`, never synced.
+
+## 6. Open design questions
+
+1. Should conflict copies be named by the *detecting* device (current behaviour, so
+   `"(conflict desktop …)"` holds the other machine's version), or by the machine whose edit
+   lost? The latter needs a device id in the store.
+2. Is option A (Orca's own sync UI, pointed at your server through `orca_api_url` and the
+   related keys) worth building? If so, the phase 2 server can reuse this store as its backend.
+
+## 7. Phase 2 sketch: an OrcaCloud-compatible server (option A), not built
+
+Set in `OrcaSlicer.conf` → `app`: `orca_api_url`, `orca_auth_url`, `orca_cloud_url`
+(and `orca_pub_key` if the server checks `apikey`). Implement:
+`/api/v1/health`, `/api/v1/sync/{pull,push,force-push,delete}` with cursor, OCC on
+`updated_time` and 409 codes -1/-2/-3 exactly as in section 1. Also implement
+`/api/v1/subscriptions` → `{"data":[]}`, stub the plugins and printers endpoints, add
+`/auth/v1/token` (pkce + refresh_token, GoTrue-shaped session JSON:
+`access_token` JWT with `exp`, `refresh_token`, `user.id`, `user.user_metadata.username`)
+and `/auth/v1/logout`, and a `/orcaslicer-login` page that calls
+`window.wx.postMessage('{"command":"get_login_cmd"}')`, authenticates the user, and posts
+`{"command":"user_login","data":{"code":…,"state":…}}`. Back it with `store.py`, which
+gives it history. HTTPS is required in practice: the client sets `tls_verify(true)`.
+
+## Licence
+
+orca-config-cloud is released under the [MIT License](LICENSE).
+
+It has no third-party Python dependencies: it uses the Python standard library and runs the
+`git` command-line tool (GPL-2.0) as a separate program, which places no licence terms on
+this code. It contains no OrcaSlicer code. The OrcaSlicer source files and line numbers cited
+above (AGPL-3.0) were read to document the file formats and protocol, not copied.
