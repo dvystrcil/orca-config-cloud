@@ -10,7 +10,8 @@ from pathlib import Path
 
 from .local import is_live_orca_dir, orca_pids_using
 from .presets import find_sync_conflicts
-from .sync import Machine, sync
+from .store import StoreRemoteMismatch
+from .sync import Machine, switch_remote, sync
 
 FLATPAK_DATA_DIR = Path.home() / ".var/app/com.orcaslicer.OrcaSlicer/config/OrcaSlicer"
 DEFAULT_STATE_DIR = Path.home() / ".local/state/orca-config-cloud"
@@ -40,7 +41,10 @@ def _parser() -> argparse.ArgumentParser:
                         help="--orca-dir is a copy no OrcaSlicer is using: skip the running-Orca check "
                              "(refused for the live Orca dirs)")
     sub.add_parser("status", parents=[common], help="show what a sync would do (changes nothing)")
-    sub.add_parser("sync", parents=[common], help="sync presets with the store")
+    sy = sub.add_parser("sync", parents=[common], help="sync presets with the store")
+    sy.add_argument("--switch-remote", action="store_true",
+                    help="move this machine to a new --remote: checks it can be fetched and is empty or "
+                         "shares history with the old store, records it, then syncs")
     lg = sub.add_parser("log", parents=[common], help="history of one preset, e.g. 'filament/My PLA'")
     lg.add_argument("key")
     return ap
@@ -87,6 +91,18 @@ def main(argv=None) -> int:
         device=args.device,
         orca_running=(lambda: False) if args.target_is_copy else (lambda: bool(orca_pids_using(args.orca_dir))),
     )
+    try:
+        return _run(args, m, folder)
+    except StoreRemoteMismatch as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+
+def _run(args, m, folder) -> int:
+    if getattr(args, "switch_remote", False):
+        old = switch_remote(m)
+        if old != args.remote:
+            print(f"switched store: {old} -> {args.remote}")
     if args.cmd == "log":
         store = m.store()
         store.fetch()

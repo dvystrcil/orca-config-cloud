@@ -125,5 +125,32 @@ class SyncTest(unittest.TestCase):
         self.assertIn("laptop", hist[0]["author"])
 
 
+    def test_switching_to_an_older_store_deletes_nothing_locally(self):
+        from orca_config_cloud.sync import switch_remote
+        write(self.ud(self.laptop), "PLA", "210")
+        sync(self.laptop)
+        older = self.root / "older.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.remote), str(older)], check=True)
+        write(self.ud(self.laptop), "PETG", "240")
+        sync(self.laptop)  # the store moves on; the copy at older.git does not have PETG
+        self.laptop.remote_url = str(older)
+        self.assertEqual(switch_remote(self.laptop), str(self.remote))
+        r = sync(self.laptop)
+        self.assertEqual((r.deleted_locally, r.pushed), ([], ["filament/PETG"]))
+        self.assertEqual(temps(self.ud(self.laptop)), {"filament/PETG": "240", "filament/PLA": "210"})
+        self.assertEqual(len(list(self.laptop.state_dir.glob("base.json.before-switch-*"))), 1)
+
+    def test_switching_to_the_same_store_moved_keeps_the_base(self):
+        from orca_config_cloud.sync import switch_remote
+        write(self.ud(self.laptop), "PLA", "210")
+        sync(self.laptop)
+        moved = self.root / "moved.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.remote), str(moved)], check=True)
+        self.laptop.remote_url = str(moved)
+        switch_remote(self.laptop)
+        self.assertTrue((self.laptop.state_dir / "base.json").exists())
+        self.assertTrue(sync(self.laptop).nothing_done())
+
+
 if __name__ == "__main__":
     unittest.main()

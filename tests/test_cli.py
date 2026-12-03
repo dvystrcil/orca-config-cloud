@@ -60,6 +60,38 @@ class CliTest(unittest.TestCase):
             self.assertFalse(seen["m"].orca_running())
         using.assert_called_once_with(self.data_dir)
 
+    def test_changed_remote_is_an_error_until_switched(self):
+        self.assertEqual(self.run_cli("sync", *self.common, "--target-is-copy")[0], 0)
+        new = Path(self.tmp.name) / "new-store.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(new)], check=True)
+        moved = [str(new) if a == str(self.remote) else a for a in self.common]
+
+        code, out, err = self.run_cli("sync", *moved, "--target-is-copy")
+        self.assertEqual(code, 2)
+        self.assertIn(f"stored: {self.remote}", err)
+        self.assertIn("--switch-remote", err)
+        self.assertEqual(out, "")
+
+        # status cannot switch: it changes nothing (argparse rejects the flag)
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            cli.main(["status", *moved, "--switch-remote", "--target-is-copy"])
+
+        code, out, err = self.run_cli("sync", *moved, "--switch-remote", "--target-is-copy")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"switched store: {self.remote} -> {new}", out)
+        # the new store is empty: this machine's presets are pushed there, never deleted here
+        self.assertIn("push  filament/PLA", out)
+        self.assertTrue((self.data_dir / "user/default/filament/PLA.json").exists())
+        self.assertIn("in sync", self.run_cli("sync", *moved, "--target-is-copy")[1])
+        # and the old URL is now the mismatch
+        self.assertEqual(self.run_cli("sync", *self.common, "--target-is-copy")[0], 2)
+
+    def test_same_remote_again_is_unchanged(self):
+        self.run_cli("sync", *self.common, "--target-is-copy")
+        code, out, err = self.run_cli("sync", *self.common, "--target-is-copy")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("in sync", out)
+
     def test_refuses_target_is_copy_on_the_live_orca_dir(self):
         # A fake HOME, so that if the guard ever broke this test still could not touch the
         # real Orca dir.

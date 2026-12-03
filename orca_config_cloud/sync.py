@@ -100,6 +100,24 @@ def _message(device, p) -> str:
     return "\n".join(lines) + "\n"
 
 
+def switch_remote(m: Machine, now: datetime | None = None) -> str:
+    """Point this machine at m.remote_url after GitStore.switch_remote() has checked it.
+    Returns the old URL. Unless the new store contains everything this machine last synced
+    (the same store, moved), base.json is set aside (kept as base.json.before-switch-<stamp>):
+    otherwise a preset the new store lacks would read as "deleted in the store" and be
+    deleted here. Without a base the next sync deletes nothing: presets only here are
+    pushed, presets only in the store are pulled, and differing ones are kept as conflicts."""
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d-%H%M%S")
+    store = m.store()
+    with _single_run(m.state_dir):
+        old = store.stored_url()
+        if not store.switch_remote():
+            base_path = m.state_dir / "base.json"
+            if base_path.exists():
+                os.replace(base_path, base_path.with_name(f"base.json.before-switch-{stamp}"))
+    return old
+
+
 def sync(m: Machine, dry_run: bool = False, now: datetime | None = None) -> Report:
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d-%H%M%S")
     base_path = m.state_dir / "base.json"

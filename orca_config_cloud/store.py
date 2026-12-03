@@ -9,6 +9,10 @@ can be read back. The local side is a bare clone (no work tree to get out of ste
 are built with plumbing commands on a temporary index. A push that is not a fast-forward
 (another machine synced in between) raises StoreRaceError and the caller plans again: the
 store is never force-pushed.
+
+The store's URL is recorded in the bare clone on first use. A later run with a different URL
+raises StoreRemoteMismatch rather than following it, so a mistyped or stale --remote can't
+send presets to the wrong place; switch_remote() checks the new store and records it.
 """
 
 from __future__ import annotations
@@ -31,6 +35,21 @@ class StoreRaceError(StoreError):
     """The store moved since fetch(): fetch and plan again."""
 
 
+class StoreRemoteMismatch(StoreError):
+    """The URL given is not the one this clone was made from."""
+
+    def __init__(self, stored: str, given: str, workdir):
+        self.stored, self.given = stored, given
+        super().__init__(
+            f"--remote does not match the store this machine syncs with.\n"
+            f"  stored: {stored}  (recorded in {workdir})\n"
+            f"  given:  {given}\n"
+            f"To keep using the stored one, pass --remote {stored}\n"
+            f"To move this machine to the new one, run once: sync --switch-remote --remote {given}\n"
+            f"  (it checks the new store can be fetched and is empty or shares history with the old one)"
+        )
+
+
 class GitStore:
     def __init__(self, workdir, remote_url: str, device: str, branch: str = "main"):
         self.workdir = Path(workdir)
@@ -51,12 +70,15 @@ class GitStore:
             raise StoreError(f"git {' '.join(args)} failed: {r.stderr.decode(errors='replace').strip()}")
         return r
 
-    def _ensure_repo(self):
+    def _ensure_repo(self, check_url: bool = True):
         if not (self.workdir / "HEAD").exists():
             self.workdir.mkdir(parents=True, exist_ok=True)
             subprocess.run(["git", "init", "-q", "--bare", "-b", self.branch, str(self.workdir)], check=True,
                            capture_output=True)
             self._git("remote", "add", "origin", self.remote_url)
+        stored = self.stored_url()
+        if check_url and stored != self.remote_url:
+            raise StoreRemoteMismatch(stored, self.remote_url, self.workdir)
 
     @property
     def _tracking_ref(self) -> str:
@@ -101,6 +123,44 @@ class GitStore:
         return result
 
     # -- public API -------------------------------------------------------------------------
+    def stored_url(self):
+        """The store URL recorded in the local clone (None before the first use)."""
+        if not (self.workdir / "HEAD").exists():
+            return None
+        r = self._git("config", "--get", "remote.origin.url", check=False)
+        return r.stdout.decode().strip() or None
+
+    def switch_remote(self) -> bool:
+        """Record self.remote_url as the store, after checking it: it must fetch, and be
+        either empty or share history with what was fetched from the old store. Raises
+        StoreError (and records nothing) otherwise.
+
+        Returns True when the new store contains everything last fetched from the old one
+        (the same store, moved), so the caller's sync base still holds; False when it does
+        not (empty, or an older or diverged copy) and the base must be dropped."""
+        self._ensure_repo(check_url=False)
+        candidate = "refs/orca-config-cloud/switch-candidate"
+        r = self._git("fetch", "-q", "--no-tags", self.remote_url, f"+refs/heads/{self.branch}:{candidate}",
+                      check=False)
+        try:
+            if r.returncode != 0 and b"couldn't find remote ref" not in r.stderr:
+                raise StoreError(f"cannot fetch the new store {self.remote_url}: "
+                                 f"{r.stderr.decode(errors='replace').strip()}")
+            new, old = self._rev(candidate), self._rev(self._tracking_ref)
+            if new and old and self._git("merge-base", old, new, check=False).returncode != 0:
+                raise StoreError(f"the new store {self.remote_url} has no history in common with the old "
+                                 f"store {self.stored_url()}: refusing to switch (is it the right store?)")
+            self._git("remote", "set-url", "origin", self.remote_url)
+            if new:
+                self._git("update-ref", self._tracking_ref, new)
+            elif old:
+                self._git("update-ref", "-d", self._tracking_ref)
+        finally:
+            self._git("update-ref", "-d", candidate, check=False)
+        if new is None:
+            return False
+        return old is None or self._git("merge-base", "--is-ancestor", old, new, check=False).returncode == 0
+
     def fetch(self) -> dict:
         """Fetch the store and return its presets {key: Preset}."""
         self._ensure_repo()

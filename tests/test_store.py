@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from orca_config_cloud.presets import Preset
-from orca_config_cloud.store import GitStore, StoreRaceError
+from orca_config_cloud.store import GitStore, StoreError, StoreRaceError, StoreRemoteMismatch
 
 
 def P(name, content="v1", ptype="filament", base_id="GFSL99"):
@@ -79,6 +79,97 @@ class GitStoreTest(unittest.TestCase):
             capture_output=True, text=True, check=True,
         ).stdout
         self.assertEqual(info, "base_id = GFSL99\n")
+
+
+class RemoteUrlTest(unittest.TestCase):
+    """The store URL is recorded on first use; a different --remote later is an error unless
+    switch_remote() has checked the new store and recorded it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.old = self.bare("old.git")
+        self.workdir = self.root / "state" / "store.git"
+        a = GitStore(self.workdir, str(self.old), device="laptop")
+        a.fetch()
+        a.commit_and_push({"filament/A": P("A")}, set(), "add A")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def bare(self, name):
+        path = self.root / name
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(path)], check=True)
+        return path
+
+    def at(self, url):
+        return GitStore(self.workdir, str(url), device="laptop")
+
+    def test_same_url_works_as_before(self):
+        self.assertEqual(sorted(self.at(self.old).fetch()), ["filament/A"])
+
+    def test_different_url_is_refused_naming_the_stored_one(self):
+        new = self.bare("new.git")
+        for op in (lambda s: s.fetch(), lambda s: s.commit_and_push({}, set(), "x"),
+                   lambda s: s.history("filament/A")):
+            with self.assertRaises(StoreRemoteMismatch) as cm:
+                op(self.at(new))
+            msg = str(cm.exception)
+            self.assertIn(str(self.old), msg)
+            self.assertIn(str(new), msg)
+            self.assertIn("--switch-remote", msg)
+        self.assertEqual(self.at(self.old).stored_url(), str(self.old))
+        self.assertEqual(GitStore(self.root / "new-state", str(new), "x").fetch(), {})  # nothing pushed there
+
+    def test_switch_to_an_empty_store(self):
+        new = self.bare("new.git")
+        store = self.at(new)
+        self.assertFalse(store.switch_remote())  # False: base.json no longer describes this store
+        self.assertEqual(store.stored_url(), str(new))
+        self.assertEqual(store.fetch(), {})
+
+    def test_switch_to_a_store_with_related_history(self):
+        # the same store moved to another server, and someone synced to it since
+        moved = self.root / "moved.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.old), str(moved)], check=True)
+        other = GitStore(self.root / "desktop", str(moved), device="desktop")
+        other.fetch()
+        other.commit_and_push({"filament/B": P("B")}, set(), "add B")
+        store = self.at(moved)
+        self.assertTrue(store.switch_remote())  # True: it contains what base.json was made from
+        self.assertEqual(sorted(store.fetch()), ["filament/A", "filament/B"])
+
+    def test_switch_to_an_older_copy_of_the_store(self):
+        older = self.root / "older.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.old), str(older)], check=True)
+        a = self.at(self.old)
+        a.fetch()
+        a.commit_and_push({"filament/B": P("B")}, set(), "add B")  # the old store moves on
+        store = self.at(older)
+        self.assertFalse(store.switch_remote())  # related, but behind: base.json is ahead of it
+        self.assertEqual(sorted(store.fetch()), ["filament/A"])
+
+    def test_switch_to_an_unrelated_store_is_refused(self):
+        unrelated = self.bare("unrelated.git")
+        s = GitStore(self.root / "u", str(unrelated), device="x")
+        s.fetch()
+        s.commit_and_push({"filament/Z": P("Z")}, set(), "add Z")
+        with self.assertRaises(StoreError) as cm:
+            self.at(unrelated).switch_remote()
+        self.assertIn("no history in common", str(cm.exception))
+        self.assertEqual(self.at(self.old).stored_url(), str(self.old))
+        self.assertEqual(sorted(self.at(self.old).fetch()), ["filament/A"])
+
+    def test_switch_to_an_unreachable_store_is_refused(self):
+        with self.assertRaises(StoreError):
+            self.at(self.root / "missing.git").switch_remote()
+        self.assertEqual(self.at(self.old).stored_url(), str(self.old))
+
+    def test_switch_before_any_sync_just_records_the_url(self):
+        new = self.bare("new.git")
+        store = GitStore(self.root / "fresh-state", str(new), device="laptop")
+        store.switch_remote()
+        self.assertEqual(store.stored_url(), str(new))
 
 
 if __name__ == "__main__":
