@@ -1,8 +1,8 @@
 """Writing presets into Orca's user folder safely.
 
 Orca v2.5.3 keeps user presets in memory and writes them back on save; it does not watch the
-folder. So incoming changes are written only while Orca is closed (the caller checks
-orca_pids()), and even then:
+folder. So incoming changes are written only while no Orca has this data dir open (the caller
+checks orca_pids_using()), and even then:
   * under flock(<data_dir>/user.lock), the same advisory lock Orca takes around every preset
     file read/write (src/libslic3r/InstanceLock.cpp, Preset.cpp:146-149);
   * compare-and-swap: a preset is only replaced if it still has the content the plan was
@@ -31,20 +31,80 @@ class LockTimeout(RuntimeError):
     pass
 
 
+def _is_orca(pid_dir: Path) -> bool:
+    try:
+        argv0 = (pid_dir / "cmdline").read_bytes().split(b"\0", 1)[0].decode(errors="replace")
+    except OSError:  # exited meanwhile
+        return False
+    base = os.path.basename(argv0).lower()
+    return base in ORCA_BINARIES or base.startswith("orcaslicer_") or base.startswith("orca-slicer_")
+
+
 def orca_pids(proc_root="/proc") -> list:
-    """PIDs of running OrcaSlicer processes (flatpak shows up as /app/bin/orca-slicer)."""
-    pids = []
-    for entry in Path(proc_root).iterdir():
-        if not entry.name.isdigit():
-            continue
+    """PIDs of every running OrcaSlicer process, whichever data dir it uses (flatpak shows up
+    as /app/bin/orca-slicer, a container's as e.g. /opt/orcaslicer/bin/orca-slicer)."""
+    return sorted(int(e.name) for e in Path(proc_root).iterdir() if e.name.isdigit() and _is_orca(e))
+
+
+def _identity(path):
+    st = os.stat(path)
+    return st.st_dev, st.st_ino
+
+
+def _paths_in_use(pid_dir: Path) -> list:
+    """cwd and open files of a process, as paths inside its own mount namespace (what the
+    kernel shows for these links). Raises OSError when they cannot be read, e.g. another
+    user's process."""
+    paths = [os.readlink(pid_dir / "cwd")]
+    for fd in os.listdir(pid_dir / "fd"):
         try:
-            argv0 = (entry / "cmdline").read_bytes().split(b"\0", 1)[0].decode(errors="replace")
-        except OSError:
+            target = os.readlink(pid_dir / "fd" / fd)
+        except FileNotFoundError:  # closed meanwhile
             continue
-        base = os.path.basename(argv0).lower()
-        if base in ORCA_BINARIES or base.startswith("orcaslicer_") or base.startswith("orca-slicer_"):
-            pids.append(int(entry.name))
-    return sorted(pids)
+        # sockets, pipes etc. read as "socket:[123]"; deleted files carry " (deleted)"
+        if target.startswith("/") and not target.endswith(" (deleted)"):
+            paths.append(target)
+    return paths
+
+
+def _uses_dir(pid_dir: Path, target) -> bool:
+    """Whether this OrcaSlicer process has the data dir with identity `target` in use.
+
+    Orca keeps files under its data dir open while it runs (cwd is <data dir>/log, plus
+    log/debug_*.log and cache/*.lock). Each path is resolved through /proc/<pid>/root, so a
+    flatpak or container Orca in another mount namespace is mapped to the real directory,
+    and compared by (st_dev, st_ino), which a bind mount keeps.
+
+    Conservative: when the process cannot be inspected, or none of its files sit under any
+    Orca data dir (a folder with OrcaSlicer.conf), it counts as using `target`."""
+    try:
+        paths = _paths_in_use(pid_dir)
+    except OSError:
+        return True
+    root = pid_dir / "root"
+    seen_other_data_dir = False
+    for path in paths:
+        parts = Path(path).parts[1:]
+        for depth in range(len(parts), 0, -1):
+            ancestor = root.joinpath(*parts[:depth])
+            try:
+                if _identity(ancestor) == target:
+                    return True
+            except OSError:
+                continue
+            if os.path.exists(ancestor / "OrcaSlicer.conf"):
+                seen_other_data_dir = True
+    return not seen_other_data_dir
+
+
+def orca_pids_using(data_dir, proc_root="/proc") -> list:
+    """PIDs of the OrcaSlicer processes that use `data_dir` (see _uses_dir). Another Orca on
+    the same machine, e.g. in a container with its own data dir, does not count."""
+    try:
+        target = _identity(data_dir)
+    except OSError:
+        return orca_pids(proc_root)  # cannot tell: every Orca counts
+    return [pid for pid in orca_pids(proc_root) if _uses_dir(Path(proc_root) / str(pid), target)]
 
 
 def live_orca_dirs() -> list:

@@ -8,7 +8,7 @@ import socket
 import sys
 from pathlib import Path
 
-from .local import is_live_orca_dir, orca_pids
+from .local import is_live_orca_dir, orca_pids_using
 from .presets import find_sync_conflicts
 from .sync import Machine, sync
 
@@ -85,7 +85,7 @@ def main(argv=None) -> int:
         state_dir=args.state_dir,
         remote_url=args.remote,
         device=args.device,
-        orca_running=(lambda: False) if args.target_is_copy else (lambda: bool(orca_pids())),
+        orca_running=(lambda: False) if args.target_is_copy else (lambda: bool(orca_pids_using(args.orca_dir))),
     )
     if args.cmd == "log":
         store = m.store()

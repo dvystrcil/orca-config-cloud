@@ -50,6 +50,16 @@ class CliTest(unittest.TestCase):
         code, out, _ = self.run_cli("log", "filament/PLA", *self.common)
         self.assertIn("sync from laptop", out)
 
+    def test_running_check_asks_about_this_orca_dir_only(self):
+        # Another OrcaSlicer on the machine (e.g. in a container) must not hold this one back.
+        seen = {}
+        with mock.patch.object(cli, "sync", lambda m, dry_run: seen.setdefault("m", m) and None), \
+                mock.patch.object(cli, "_print_report"), \
+                mock.patch.object(cli, "orca_pids_using", side_effect=lambda d: []) as using:
+            self.run_cli("sync", *self.common)
+            self.assertFalse(seen["m"].orca_running())
+        using.assert_called_once_with(self.data_dir)
+
     def test_refuses_target_is_copy_on_the_live_orca_dir(self):
         # A fake HOME, so that if the guard ever broke this test still could not touch the
         # real Orca dir.

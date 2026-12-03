@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from .local import LocalWriter, orca_pids
+from .local import LocalWriter, orca_pids_using
 from .plan import plan
 from .store import GitStore, StoreRaceError
 
@@ -26,11 +26,13 @@ class Machine:
     state_dir: Path  # this tool's own per-machine state: base.json, store clone, backups
     remote_url: str  # the self-hosted git store
     device: str
-    orca_running: Callable[[], bool] = lambda: bool(orca_pids())
+    orca_running: Callable[[], bool] | None = None  # default: an Orca has data_dir in use
     lock_timeout: float = 10.0
 
     def __post_init__(self):
         self.data_dir, self.state_dir = Path(self.data_dir), Path(self.state_dir)
+        if self.orca_running is None:
+            self.orca_running = lambda: bool(orca_pids_using(self.data_dir))
 
     def store(self) -> GitStore:
         return GitStore(self.state_dir / "store.git", self.remote_url, self.device)

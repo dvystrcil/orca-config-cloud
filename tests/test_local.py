@@ -36,6 +36,101 @@ class OrcaRunningTest(unittest.TestCase):
             self.assertEqual(local.orca_pids(root), [])
 
 
+class OrcaUsingDirTest(unittest.TestCase):
+    """orca_pids_using(data_dir): only the OrcaSlicer that has THIS data dir in use counts.
+
+    The fake /proc mirrors what the kernel shows: readlink() of /proc/<pid>/cwd and fd/<n>
+    gives the path inside the process's own mount namespace, and /proc/<pid>/root leads into
+    that namespace (here: a symlink to "/" for a host process, or to a container rootfs)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.proc = self.root / "proc"
+        self.proc.mkdir()
+
+    def tearDown(self):
+        for d in self.proc.glob("*/fd"):
+            d.chmod(0o755)
+        self.tmp.cleanup()
+
+    def data_dir(self, path):
+        d = Path(path)
+        (d / "log").mkdir(parents=True)
+        (d / "cache").mkdir()
+        (d / "OrcaSlicer.conf").write_text("{}")
+        return d
+
+    def fake(self, pid, argv, root="/", cwd=None, fds=()):
+        d = self.proc / str(pid)
+        d.mkdir()
+        (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+        os.symlink(root, d / "root")
+        if cwd is not None:
+            os.symlink(cwd, d / "cwd")
+        (d / "fd").mkdir()
+        for n, target in enumerate(fds):
+            os.symlink(target, d / "fd" / str(n))
+        return d
+
+    def using(self, data_dir):
+        return local.orca_pids_using(data_dir, self.proc)
+
+    def test_host_orca_counts_only_for_its_own_dir(self):
+        live = self.data_dir(self.root / "flatpak" / "OrcaSlicer")
+        copy = self.data_dir(self.root / "scratch" / "OrcaSlicer")
+        self.fake(10, ["/app/bin/orca-slicer"], cwd=str(live / "log"),
+                  fds=["/dev/null", "socket:[123]", str(live / "log" / "debug.log.0") + " (deleted)",
+                       str(live / "cache" / "1.lock")])
+        (live / "cache" / "1.lock").write_text("")
+        self.assertEqual(self.using(live), [10])
+        self.assertEqual(self.using(copy), [])
+
+    def test_container_orca_is_mapped_through_its_root(self):
+        rootfs = self.root / "container-rootfs"
+        ctr = self.data_dir(rootfs / "config/.config/OrcaSlicer")
+        (ctr / "cache" / "9.lock").write_text("")
+        laptop = self.data_dir(self.root / "laptop" / "OrcaSlicer")
+        # a path that exists only inside the container: not resolvable from the host
+        self.fake(20, ["/opt/orcaslicer/bin/orca-slicer"], root=str(rootfs),
+                  cwd="/config/.config/OrcaSlicer/log", fds=["/config/.config/OrcaSlicer/cache/9.lock"])
+        self.assertEqual(self.using(ctr), [20])
+        self.assertEqual(self.using(laptop), [])
+
+    def test_two_orcas_each_attributed_to_their_own_dir(self):
+        rootfs = self.root / "container-rootfs"
+        ctr = self.data_dir(rootfs / "config/.config/OrcaSlicer")
+        live = self.data_dir(self.root / "flatpak" / "OrcaSlicer")
+        self.fake(10, ["/app/bin/orca-slicer"], cwd=str(live / "log"))
+        self.fake(20, ["/opt/orcaslicer/bin/orca-slicer"], root=str(rootfs), cwd="/config/.config/OrcaSlicer/log")
+        self.fake(30, ["/usr/bin/bash", "-c", "orca-slicer"], cwd=str(live / "log"))  # not Orca
+        self.assertEqual(self.using(live), [10])
+        self.assertEqual(self.using(ctr), [20])
+
+    def test_unreadable_process_counts_as_using_the_dir(self):
+        # another user's Orca: /proc/<pid>/cwd and fd/ cannot be read, so we cannot rule it out
+        copy = self.data_dir(self.root / "scratch" / "OrcaSlicer")
+        d = self.fake(40, ["/usr/bin/orca-slicer"])
+        (d / "fd").chmod(0)
+        if os.access(d / "fd", os.R_OK):
+            self.skipTest("running as root: permissions are not enforced")
+        self.assertEqual(self.using(copy), [40])
+
+    def test_orca_with_no_data_dir_in_sight_counts_as_using_the_dir(self):
+        # e.g. just started: cwd is where it was launched and nothing under a data dir is open
+        copy = self.data_dir(self.root / "scratch" / "OrcaSlicer")
+        home = self.root / "home"
+        home.mkdir()
+        self.fake(50, ["/usr/bin/orca-slicer"], cwd=str(home), fds=["/dev/null"])
+        self.assertEqual(self.using(copy), [50])
+
+    def test_vanished_process_is_ignored(self):
+        copy = self.data_dir(self.root / "scratch" / "OrcaSlicer")
+        d = self.proc / "60"
+        d.mkdir()  # exited between listing /proc and reading it: no cmdline any more
+        self.assertEqual(self.using(copy), [])
+
+
 class ApplyTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
