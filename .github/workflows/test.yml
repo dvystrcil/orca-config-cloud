@@ -1,0 +1,33 @@
+# `python3 -m unittest` (tests/, stdlib only, plus the git CLI) on every pull
+# request and every push to main.
+#
+# It runs on a self-hosted runner set aside for this repository, with the
+# runner image's python3 and git. Nothing here needs a secret, Docker, a
+# package install or write access, and nothing may: fork pull requests run
+# here only after a maintainer approves them.
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: orca-config-cloud-runner
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Versions
+        run: python3 --version && git --version
+      - name: python3 -m unittest
+        run: python3 -m unittest -v
