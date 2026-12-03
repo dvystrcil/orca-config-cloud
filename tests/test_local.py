@@ -124,6 +124,11 @@ class OrcaUsingDirTest(unittest.TestCase):
         self.fake(50, ["/usr/bin/orca-slicer"], cwd=str(home), fds=["/dev/null"])
         self.assertEqual(self.using(copy), [50])
 
+    def test_every_orca_counts_when_the_data_dir_cannot_be_read(self):
+        live = self.data_dir(self.root / "flatpak" / "OrcaSlicer")
+        self.fake(10, ["/app/bin/orca-slicer"], cwd=str(live / "log"))
+        self.assertEqual(self.using(self.root / "missing" / "OrcaSlicer"), [10])
+
     def test_vanished_process_is_ignored(self):
         copy = self.data_dir(self.root / "scratch" / "OrcaSlicer")
         d = self.proc / "60"

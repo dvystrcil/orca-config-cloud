@@ -149,11 +149,11 @@ A three-way comparison of *base* (what this machine last synced, `state/base.jso
 ### Safety while Orca is running
 - Reading (scan and push) is safe at any time. Orca writes atomically
   (`write_file_atomically`), and the scan takes `user.lock`.
-- **Incoming changes are written only when no OrcaSlicer process is running.** It checks
-  `/proc/*/cmdline`; the flatpak shows up as `/app/bin/orca-slicer`. Orca keeps presets in
-  memory and would overwrite an external write with its stale copy on the next save. When
-  Orca is running, incoming changes are reported as `waiting`, and their base is not moved,
-  so they are applied on a later sync and are never mistaken for a local delete.
+- **Incoming changes are written only when no OrcaSlicer is using this `--orca-dir`.** Orca
+  keeps presets in memory and would overwrite an external write with its stale copy on the
+  next save. When it is using the dir, incoming changes are reported as `waiting`, and their
+  base is not moved, so they are applied on a later sync and are never mistaken for a local
+  delete. See [How the running-Orca check decides](#how-the-running-orca-check-decides).
 - Writes happen under Orca's own `flock(user.lock)`, use a temp file and rename, check
   that the file still has the content the plan was made from (otherwise the preset is
   skipped until the next run), and copy the old version to `state/backups/<time>/` first.
@@ -161,6 +161,54 @@ A three-way comparison of *base* (what this machine last synced, `state/base.jso
   and plans again, up to 3 times.
 - `--target-is-copy` (no process check) is refused for the live Orca folders
   (`~/.var/app/com.orcaslicer.OrcaSlicer`, `~/.config/OrcaSlicer`).
+- The store URL is recorded on the first sync. A different `--remote` later is an error, not
+  a silent switch (see [Moving to another store](#moving-to-another-store)).
+
+### How the running-Orca check decides
+Several OrcaSlicers can run on one machine, for example the flatpak on the desktop and
+another in a container with its own data dir. Only the one using `--orca-dir` matters
+(`orca_pids_using()` in `orca_config_cloud/local.py`):
+
+1. Find OrcaSlicer processes by `argv[0]` in `/proc/*/cmdline` (`orca-slicer`,
+   `OrcaSlicer`, `OrcaSlicer_*`). The flatpak shows up as `/app/bin/orca-slicer`, a container
+   as for example `/opt/orcaslicer/bin/orca-slicer`.
+2. For each one, read where it is working: its cwd (Orca sets it to `<data dir>/log`) and
+   its open files (`log/debug_*.log`, `cache/*.lock`), from `/proc/<pid>/cwd` and
+   `/proc/<pid>/fd/*`.
+3. Those paths are as the process sees them, inside its own mount namespace (`/config/...`
+   in a container). Each path and its parent folders are looked up through
+   `/proc/<pid>/root/<path>`, which leads into that namespace, and compared with
+   `--orca-dir` by device and inode number. Bind mounts keep both, so the flatpak's or
+   container's view of a folder matches the host's.
+4. A match means that Orca is using this dir: incoming writes wait.
+
+It errs towards "running", because a wrong "not running" lets Orca overwrite synced files
+while a wrong "running" only delays them. An Orca process still counts as using the dir
+when its `/proc/<pid>/cwd` or `fd/` can't be read (another user's process), or when none
+of its open paths is inside any Orca data dir (a folder with `OrcaSlicer.conf`), for
+example in the first moments after start. If `--orca-dir` itself can't be read, every
+Orca counts.
+
+### Moving to another store
+`<state-dir>/store.git` records the store URL on the first sync. If a later run is given a
+different `--remote`, it stops with exit code 2 and names both URLs, rather than syncing
+with a store you did not name. To move this machine to a new store, run once:
+
+```sh
+python3 -m orca_config_cloud sync --switch-remote --remote ssh://new-host/path/presets.git
+```
+
+and then update `ORCA_CONFIG_CLOUD_REMOTE` in `sync.env` if the timer uses it. Before
+recording the new URL, `--switch-remote` checks that:
+- the new store can be fetched, and
+- it is empty, or its history shares a commit with the old store's.
+
+An unreachable or unrelated store is refused and nothing is changed. If the new store
+doesn't contain everything this machine last synced (it is empty, or an older or diverged
+copy), `base.json` is set aside as `base.json.before-switch-<time>`. The next sync then
+deletes nothing: presets only on this machine are pushed, presets only in the store are
+pulled, and differing versions are kept as conflicts. `--switch-remote` is only accepted
+by `sync`; `status` never changes anything.
 
 ## 3. Running it against a copy
 
@@ -193,18 +241,27 @@ For a native (non-flatpak) install, copy `~/.config/OrcaSlicer` instead.
   a backup of the deleted preset was kept, and both machines then reported `in sync`.
 - With the real Orca running (pid seen in `/proc`), a sync **without** `--target-is-copy`
   reported the incoming preset as `waiting` and wrote nothing.
+- With the flatpak Orca and a container Orca (its own mount namespace and data dir) both
+  running, the check gave each one to its own dir only: the flatpak dir showed the flatpak
+  pid, the container's data dir on the host showed the container pid, and a scratch copy
+  showed none. A sync of the copy without `--target-is-copy` pulled the incoming preset;
+  the previous `/proc/*/cmdline`-only check had reported it as `waiting`.
 - Afterwards, the live `user/` folder was still identical to the copy taken at the start.
 - Not yet checked: a scheduled sync over SSH between two real machines over days of use.
 
 ### Tests
-`python3 -m unittest` runs **50 tests, all passing**. They cover `.info` parsing and
+`python3 -m unittest` runs **70 tests, all passing**. They cover `.info` parsing and
 rendering, scanning, conflict copies, the planner (every row of the table above, plus a
 "nothing is ever lost" property), the git store (round trip, history, deletes, race
 detection, portable `.info` only), the local writer (flock wait and timeout,
-compare-and-swap, backups, no temp files left behind), end-to-end two-machine sync (including
-the Orca-is-open deferral), and the CLI (including refusing the live dir, tested under a
-fake `$HOME`). Each of the main safety rules was checked by mutating it out; all 8 mutants
-were caught.
+compare-and-swap, backups, no temp files left behind), the running-Orca check (fake `/proc`
+trees with a host Orca, a container Orca behind another root, two at once, unreadable and
+not-yet-attributable processes), the stored store URL (mismatch refused, switch to an empty,
+moved, older, unrelated or unreachable store), end-to-end two-machine sync (including the
+Orca-is-open deferral and a switch that must delete nothing), and the CLI (including refusing
+the live dir, tested under a fake `$HOME`). Each of the main safety rules was checked by mutating it out; all 8 mutants
+were caught. The
+running-Orca check and the store-URL rules were checked the same way: 10 mutants, all caught.
 
 ## 4. Running it for real (a sketch)
 
