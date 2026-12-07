@@ -33,6 +33,12 @@ class WebHistoryTest(ServerCase, unittest.TestCase):
     def get(self, path, auth=True):
         return self.request("GET", path, headers=self.basic() if auth else None, raw=True)
 
+    def test_orca_cloud_pane_gets_a_page_not_a_401(self):
+        # OrcaSlicer's home page loads {cloud}/auth/handoff?next=/app/profiles in a WebView.
+        st, html = self.request("GET", "/auth/handoff?next=%2Fapp%2Fprofiles", raw=True)
+        self.assertEqual(st, 200)
+        self.assertIn('href="/"', html)
+
     def test_ui_needs_a_login(self):
         st, _ = self.get("/", auth=False)
         self.assertEqual(st, 401)

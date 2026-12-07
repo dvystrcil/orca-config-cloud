@@ -342,7 +342,8 @@ flowchart LR
   instances can race to refresh. They are kept in a state file outside git. The password never
   reaches the app.
 - Empty answers for the parts of OrcaCloud it does not offer: bundle subscriptions, plugins
-  and cloud printers.
+  and cloud printers. Orca's in-app cloud pane (`/auth/handoff`) gets a short page that
+  links to the preset browser.
 - The web UI:
   - `/` lists presets by type, with how many settings each one changes.
   - `/preset?id=` shows a preset's overrides and its history, with a diff of any two versions
@@ -369,11 +370,12 @@ for example:
 
 The server refuses a directory with no JSON presets in it rather than show every parent as
 missing. Parents are found inside the vendor first (each vendor has its own
-`fdm_filament_common`), then anywhere. Old names are followed through `renamed_from`. A
-parent that is not found is shown as such. Orca 2.5.3 refuses to load a user preset whose
-parent is gone (`Preset.cpp`: "can not find parent"), so that message matters.
-On the owner's 68 presets, 38 inherit `Elegoo Generic PLA` or `Elegoo Generic PETG`. Upstream
-removed those (commit `5c29ec73ee`) and left no alias.
+`fdm_filament_common`), then anywhere. Old names are followed through `renamed_from`.
+Upstream sometimes removes a parent and leaves no alias. Then the preset's `base_id` (the
+`setting_id` of the parent it was made from) finds it. That is what the real Orca did: 38 of
+the owner's presets inherit `Elegoo Generic PLA` or `Elegoo Generic PETG`, which upstream removed
+in commit `5c29ec73ee`. Orca loaded them and pushed them under `Generic PLA @System` and
+`Generic PETG @System`. A parent that still can't be found is shown as such.
 
 ### Running it
 
@@ -395,8 +397,18 @@ Security notes:
 - There is no rate limit on password attempts yet.
 
 ### Not yet done
-- AC5 in the issue: a real OrcaSlicer 2.5.3 logging in and syncing against it. The protocol
-  was read from source and is covered by tests, but no real Orca client has used it yet.
+- AC5 in the issue, a real OrcaSlicer 2.5.3 against the server, **partly passed on
+  2026-12-06** on a copy of the owner's config:
+  - The login page and code exchange worked.
+  - A silent token refresh at the next start worked.
+  - Pulls, bundle subscriptions, plugins and printers all returned without errors.
+  - The "Migrate User Presets" prompt pushed 67 of 68 presets: 67 pushes, 67 commits, 0 errors.
+
+  Still open:
+  - One process preset (`0.08mm Extra Fine @Elegoo Neptune4Pro (0.2 nozzle) - Copy`) was not
+    migrated, for a reason not yet known. Its parent resolves by `base_id` here.
+  - An edit in Orca, a delete and a revert from the UI have not been tried with the real client
+    yet.
 - Deployment: a container and an HTTPS hostname.
 - Moving over from the timer-based sync. After login Orca moves presets from
   `user/default` to `user/<user_id>`, so stop the timer first: one writer per store.

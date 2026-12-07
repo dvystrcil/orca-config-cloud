@@ -145,6 +145,12 @@ def diff_page(a_label: str, a: dict, b_label: str, b: dict) -> bytes:
     return page("Compare", "".join(parts))
 
 
+def handoff_page() -> bytes:
+    return page("orca-config-cloud", "<h1>Your presets live on your own server</h1>"
+                "<p>Orca syncs them here. To browse their history and overrides, open "
+                '<a href="/">the preset browser</a> in a web browser and sign in with the same account.</p>')
+
+
 def history_json(history: list) -> bytes:
     return json.dumps(history).encode()
 

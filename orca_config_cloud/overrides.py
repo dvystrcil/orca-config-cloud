@@ -55,6 +55,7 @@ class SystemProfiles:
         self._by_vendor = {}  # (vendor, folder, name) -> data
         self._by_name = {}  # (folder, name) -> [vendor, ...]
         self._aliases = {}  # (folder, old name) -> [(vendor, current name), ...]
+        self._by_setting_id = {}  # (folder, setting_id) -> name
         if self.root.is_dir():
             self._index()
         if require and not self._by_vendor:
@@ -78,6 +79,8 @@ class SystemProfiles:
                         continue
                     self._by_vendor[(vendor_dir.name, folder, name)] = data
                     self._by_name.setdefault((folder, name), []).append(vendor_dir.name)
+                    if data.get("setting_id"):
+                        self._by_setting_id.setdefault((folder, data["setting_id"]), name)
                     for old in str(data.get("renamed_from") or "").split(";"):
                         if old.strip():
                             self._aliases.setdefault((folder, old.strip()), []).append((vendor_dir.name, name))
@@ -97,6 +100,14 @@ class SystemProfiles:
             alias_vendor, current = next((r for r in renamed if r[0] == vendor), renamed[0])
             return alias_vendor, self._by_vendor[(alias_vendor, folder, current)]
         return None
+
+    def parent_name(self, folder, inherits, base_id=""):
+        """The system preset a user preset really inherits from. A parent removed upstream
+        is found by `base_id`, the setting_id of the parent it was made from; real
+        OrcaSlicer 2.5.3 re-parents such presets the same way."""
+        if inherits and self.find(folder, inherits):
+            return inherits
+        return self._by_setting_id.get((folder, base_id)) if base_id else None
 
     def effective(self, folder, name):
         """(values, sources): every key the system preset ends up with, and which preset in
@@ -126,7 +137,11 @@ def compute_overrides(content: dict, ptype: str, system: SystemProfiles | None) 
     parent value ("new") or the parent could not be found ("unresolved")."""
     folder = IOT_TO_FOLDER.get(ptype, ptype)
     parent = content.get("inherits") or ""
-    values, sources = system.effective(folder, parent) if (system and parent) else ({}, {})
+    values, sources = {}, {}
+    if system and parent:
+        real = system.parent_name(folder, parent, content.get("base_id") or "")
+        if real:
+            values, sources = system.effective(folder, real)
     # No parent: a root preset, every value is its own. A named parent that is not found: unknown.
     resolved = bool(values) or not parent
     rows = []

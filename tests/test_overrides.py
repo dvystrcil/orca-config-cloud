@@ -32,7 +32,7 @@ def make_profiles(root):
           {"name": "fdm_filament_common", "nozzle_temperature": ["999"]})
     # The shared filament library: a vendor preset can inherit from it.
     write(root, "OrcaFilamentLibrary/filament/Generic PETG @System.json",
-          {"name": "Generic PETG @System", "nozzle_temperature": ["240"]})
+          {"name": "Generic PETG @System", "setting_id": "GFSG99", "nozzle_temperature": ["240"]})
     write(root, "Acme/filament/Acme PETG.json", {"name": "Acme PETG", "inherits": "Generic PETG @System"})
     # Orca follows old names through renamed_from, a ";"-separated list.
     write(root, "Acme/filament/Acme ASA @System.json",
@@ -79,6 +79,14 @@ class OverridesTest(unittest.TestCase):
             values, sources = self.sp.effective("filament", old)
             self.assertEqual(values["nozzle_temperature"], ["250"], old)
             self.assertEqual(sources["nozzle_temperature"], "Acme ASA @System")
+
+    def test_a_removed_parent_resolves_through_base_id(self):
+        # Seen on real OrcaSlicer 2.5.3: presets inheriting the removed "Elegoo Generic PETG"
+        # loaded under "Generic PETG @System", the system preset whose setting_id is their base_id.
+        rows = compute_overrides({"inherits": "Elegoo Generic PETG", "base_id": "GFSG99",
+                                  "nozzle_temperature": "245"}, "filament", self.sp)
+        self.assertEqual(rows[0]["status"], "changed")
+        self.assertEqual(rows[0]["parent_source"], "Generic PETG @System")
 
     def test_a_real_name_wins_over_an_alias(self):
         write(self._tmp.name, "Zed/filament/Acme ASA.json", {"name": "Acme ASA", "nozzle_temperature": ["1"]})

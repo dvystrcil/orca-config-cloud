@@ -153,6 +153,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v1/health":
             return self._json(200, {"status": "ok"})
 
+        if path == "/auth/handoff" and method == "GET":
+            # Orca's home page shows {cloud}/auth/handoff?next=... in its cloud pane.
+            return self._send(200, web.handoff_page(), "text/html; charset=utf-8")
+
         if path == "/auth/v1/authorize" and method == "POST":
             b = self._json_body()
             try:
