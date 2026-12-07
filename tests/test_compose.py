@@ -1,11 +1,11 @@
 """contrib/compose/: the Docker Compose setup for running the server yourself.
 
-The CI runner has no Docker (see .github/workflows/test.yml), and tests may use only the
+The tests must not need Docker (see .github/workflows/test.yml) and may use only the
 standard library, so there is no YAML parser here. These tests read the compose file as text,
 split it into its services by indentation, and check the settings a self-hoster depends on,
 each inside the right service. Comment lines are dropped first, so a commented-out example
-can't satisfy a check. Where `docker compose` is installed (a developer's machine), the file
-is also checked by `docker compose config`, which is the real parser.
+can't satisfy a check. Where the `docker compose` CLI is installed, the file is also checked
+by `docker compose config`, which is the real parser and needs no Docker daemon.
 """
 
 import os
@@ -112,7 +112,7 @@ def _docker_compose():
         return False
 
 
-@unittest.skipUnless(_docker_compose(), "docker compose is not installed (as on the CI runner)")
+@unittest.skipUnless(_docker_compose(), "docker compose is not installed")
 class DockerComposeConfigTest(unittest.TestCase):
     """`docker compose config` on a copy, with a users.json and no .env, as on a first start."""
 
