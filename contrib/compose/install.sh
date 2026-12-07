@@ -41,6 +41,9 @@ Options:
                      point at this host, with ports 80 and 443 open to the internet.
   --force            Replace an existing users.json (a copy goes to users.json.bak) and .env.
   --add-user         Add a user to an existing users.json, then restart the server.
+  --print-orca-config
+                     Print the OrcaSlicer.conf steps for an existing install again, and stop.
+                     The install also writes them to CONNECT-ORCASLICER.txt in its folder.
   -h, --help         Show this help.
 EOF
 }
@@ -64,6 +67,7 @@ password_stdin=false
 domain=""
 force=false
 add_user=false
+print_orca_config=false
 
 need_arg() {
 	[ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value (see --help)"
@@ -79,6 +83,7 @@ while [ "$#" -gt 0 ]; do
 		--domain) need_arg "$@"; domain="$2"; shift 2 ;;
 		--force) force=true; shift ;;
 		--add-user) add_user=true; shift ;;
+		--print-orca-config) print_orca_config=true; shift ;;
 		-h | --help) usage; exit 0 ;;
 		--password | --password=*) die "give the password on stdin (--password-stdin), in OCC_PASSWORD or at the prompt, never as an option" ;;
 		*) die "unknown option: $1 (see --help)" ;;
@@ -107,6 +112,71 @@ if [ -n "$src" ]; then
 	src="$(cd "$src" && pwd)"
 fi
 
+# --- the OrcaSlicer steps ------------------------------------------------------------------
+
+# Prints the "Connect OrcaSlicer" steps for server URL $1 and login user $2 (may be empty).
+# The folders are Orca's default_data_dir() at v2.5.3 (README section 8).
+connect_orca() {
+	local url="$1" login="$2" note=""
+	case "$url" in
+		https://*) ;;
+		*) note="
+NOTE: $url is plain HTTP and works only for an OrcaSlicer on this machine (not tested
+with Orca). OrcaSlicer on another machine needs HTTPS, because it checks the server's TLS
+certificate. For that, run install.sh again with --domain NAME (README section 8).
+" ;;
+	esac
+	if [ -n "$login" ]; then
+		login="the user '$login' and the password you just set"
+	else
+		login="a user name and password from users.json"
+	fi
+	cat <<EOF
+Connect OrcaSlicer
+==================
+
+Server URL: $url
+$note
+CAUTION: Close OrcaSlicer completely before you edit OrcaSlicer.conf. Orca writes the file
+again when it closes, so an edit made while Orca runs is lost.
+
+1. Close OrcaSlicer completely (quit it, do not only close the window).
+2. Find OrcaSlicer.conf. In Orca, Help > Show Configuration Folder opens its folder:
+     Linux (AppImage or package): ~/.config/OrcaSlicer/OrcaSlicer.conf
+     Linux (flatpak):             ~/.var/app/com.orcaslicer.OrcaSlicer/config/OrcaSlicer/OrcaSlicer.conf
+     macOS:                       ~/Library/Application Support/OrcaSlicer/OrcaSlicer.conf
+     Windows:                     %APPDATA%\\OrcaSlicer\\OrcaSlicer.conf
+   A portable install with a data_dir folder next to the program uses that folder instead.
+3. Make a backup copy of the file. In its folder:
+     Linux and macOS:  cp OrcaSlicer.conf OrcaSlicer.conf.bak
+     Windows:          copy OrcaSlicer.conf to OrcaSlicer.conf.bak in File Explorer
+4. In the "app" section of OrcaSlicer.conf, set these keys. Replace each key that is there
+   already, and add the ones that are not:
+
+        "orca_api_url": "$url",
+        "orca_auth_url": "$url",
+        "orca_cloud_url": "$url",
+        "stealth_mode": false,
+        "sync_user_preset": true,
+
+   Keep the JSON valid: a comma after each key except the last one in the section.
+5. Start OrcaSlicer and log in with $login.
+   On the first login, Orca moves to a folder for your account and can copy your local
+   presets there. It then uploads them to the server. Check them in the web UI at $url/.
+6. To undo: close OrcaSlicer completely, then restore the backup in the same folder:
+     Linux and macOS:  cp OrcaSlicer.conf.bak OrcaSlicer.conf
+     Windows:          copy OrcaSlicer.conf.bak over OrcaSlicer.conf in File Explorer
+EOF
+}
+
+server_url() {
+	if [ -n "$1" ]; then
+		printf 'https://%s' "$1"
+	else
+		printf 'http://127.0.0.1:8080'
+	fi
+}
+
 # --- prerequisites -------------------------------------------------------------------------
 
 case "$dir" in
@@ -119,6 +189,16 @@ if [ -f "$compose_dir/compose.yaml" ]; then
 	existing=true
 elif [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
 	die "$dir is not empty and is not an orca-config-cloud install: choose another folder with --dir"
+fi
+
+if $print_orca_config; then
+	$existing || die "no install in $dir: give its folder with --dir"
+	d=""
+	if [ -f "$compose_dir/.env" ]; then
+		d="$(sed -n 's/^OCC_DOMAIN=//p' "$compose_dir/.env" | tail -n 1)"
+	fi
+	connect_orca "$(server_url "$d")" ""
+	exit 0
 fi
 
 command -v docker >/dev/null 2>&1 || die "docker is not installed: see https://docs.docker.com/engine/install/"
@@ -290,46 +370,29 @@ fi
 
 # --- what next -----------------------------------------------------------------------------
 
-if [ -n "$domain" ]; then
-	url="https://$domain"
-	note="Check it: curl $url/api/v1/health"
-else
-	url="https://orca.example.com"
-	note="OrcaSlicer needs HTTPS. Without --domain, the server is only on http://127.0.0.1:8080, for a
-quick check (open it in a browser on this host) or for a reverse proxy you run here. Re-run with
---domain NAME to add Caddy, or put your proxy's HTTPS URL in place of $url below."
+url="$(server_url "$domain")"
+login_user=""
+if $users_changed; then
+	login_user="$user"
 fi
+connect_file="$dir/CONNECT-ORCASLICER.txt"
+connect_orca "$url" "$login_user" >"$connect_file.tmp"
+mv "$connect_file.tmp" "$connect_file"
 
 cat <<EOF
 
 orca-config-cloud is running.
   Server:  http://127.0.0.1:8080 (this host only)${domain:+
-  HTTPS:   $url}
+  HTTPS:   $url (check it: curl $url/api/v1/health)}
   Files:   $compose_dir
-  Web UI:  log in with a user from users.json.
+  Web UI:  $url/ (log in with a user from users.json)
 
-$note
+EOF
+cat "$connect_file"
+cat <<EOF
 
-Point OrcaSlicer at it (README section 8, "Point OrcaSlicer at it"):
-
-CAUTION: Close OrcaSlicer before you edit OrcaSlicer.conf. Orca writes the file while it runs
-and when it closes, so it can overwrite your edit.
-
-1. Close OrcaSlicer.
-2. Open its configuration folder (Help > Show Configuration Folder in Orca):
-     Linux flatpak:   ~/.var/app/com.orcaslicer.OrcaSlicer/config/OrcaSlicer/
-     Linux AppImage:  ~/.config/OrcaSlicer/
-     Windows:         %APPDATA%\\OrcaSlicer\\
-     macOS:           ~/Library/Application Support/OrcaSlicer/
-3. Make a backup copy: cp OrcaSlicer.conf OrcaSlicer.conf.bak
-4. In the "app" section of OrcaSlicer.conf, set these keys (keep the JSON valid):
-     "orca_api_url": "$url",
-     "orca_auth_url": "$url",
-     "orca_cloud_url": "$url",
-     "stealth_mode": false,
-     "sync_user_preset": true,
-5. Start OrcaSlicer and log in with a user from users.json.
-
+These steps are saved in $connect_file.
+Print them again:  $0 --dir $dir --print-orca-config
 Add a user later:  $0 --dir $dir --add-user
 Stop (keeps data): cd $compose_dir && docker compose ${profile_txt}down
 EOF

@@ -604,9 +604,14 @@ use sudo.
 
    It clones the repo at a release tag into `./orca-config-cloud`, writes `users.json` (and
    `.env` for `--domain`), builds the image and runs `docker compose --profile https up -d`.
-   It waits until the server is healthy. Then it prints the URL and the settings for
-   `OrcaSlicer.conf` (see "Point OrcaSlicer at it" below).
+   It waits until the server is healthy.
    Without `--domain`, only the server starts, on `http://127.0.0.1:8080`.
+
+3. Follow the "Connect OrcaSlicer" steps that the script prints at the end. They have your
+   server URL filled in, and they are the same as "Point OrcaSlicer at it" below. The script
+   also saves them in `CONNECT-ORCASLICER.txt` in the install folder. To print them again:
+
+       bash install.sh --print-orca-config
 
 Run it again at any time. It keeps an existing `users.json` and `.env`. Use `--add-user` to add
 a user (it restarts the server), or `--force` to replace them (a `.bak` copy is kept).

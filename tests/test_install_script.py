@@ -217,14 +217,88 @@ class FreshInstallTest(InstallScriptTestCase):
 
     def test_prints_the_orca_settings(self):
         out = self.r.stdout
-        for key in ("orca_api_url", "orca_auth_url", "orca_cloud_url", "stealth_mode"):
-            self.assertIn(f'"{key}"', out)
+        for key in ("orca_api_url", "orca_auth_url", "orca_cloud_url"):
+            self.assertIn(f'"{key}": "http://127.0.0.1:8080",', out)
         self.assertIn('"stealth_mode": false', out)
-        self.assertIn("http://127.0.0.1:8080", out)
-        self.assertIn("Close OrcaSlicer", out)
-        self.assertIn("OrcaSlicer.conf.bak", out)
-        self.assertIn("Library/Application Support/OrcaSlicer", out)
-        self.assertIn("%APPDATA%", out)
+        self.assertIn("Connect OrcaSlicer", out)
+        self.assertIn("cp OrcaSlicer.conf OrcaSlicer.conf.bak", out)
+        self.assertIn("~/.config/OrcaSlicer/OrcaSlicer.conf", out)
+        self.assertIn("~/.var/app/com.orcaslicer.OrcaSlicer/config/OrcaSlicer/OrcaSlicer.conf", out)
+        self.assertIn("~/Library/Application Support/OrcaSlicer/OrcaSlicer.conf", out)
+        self.assertIn("%APPDATA%\\OrcaSlicer\\OrcaSlicer.conf", out)
+
+
+def connect_section(text):
+    """The output from the "Connect OrcaSlicer" heading on."""
+    start = text.index("Connect OrcaSlicer")
+    return text[start:]
+
+
+class ConnectOrcaTest(InstallScriptTestCase):
+    def test_localhost_url_and_the_https_warning(self):
+        h = self.harness()
+        r = self.install(h)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        sec = connect_section(r.stdout)
+        self.assertIn('"orca_api_url": "http://127.0.0.1:8080",', sec)
+        self.assertNotIn('_url": "https://', sec)
+        self.assertIn("another machine", sec)
+        self.assertIn("--domain", sec)
+
+    def test_domain_url(self):
+        h = self.harness()
+        r = self.install(h, "--domain", "orca.example.com")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        sec = connect_section(r.stdout)
+        for key in ("orca_api_url", "orca_auth_url", "orca_cloud_url"):
+            self.assertIn(f'"{key}": "https://orca.example.com",', sec)
+        self.assertNotIn("127.0.0.1", sec)
+        self.assertNotIn("another machine", sec)
+
+    def test_caution_comes_before_the_steps(self):
+        h = self.harness()
+        sec = connect_section(self.install(h).stdout)
+        caution = sec.index("CAUTION: Close OrcaSlicer")
+        self.assertLess(caution, sec.index("\n1. "))
+        self.assertLess(sec.index("\n1. "), sec.index("\n4. "))
+        for n in range(1, 7):
+            self.assertIn(f"\n{n}. ", sec)
+
+    def test_login_user_first_sync_and_undo(self):
+        h = self.harness()
+        sec = connect_section(self.install(h, user="alice").stdout)
+        step5 = sec[sec.index("\n5. "):sec.index("\n6. ")]
+        self.assertIn("alice", step5)
+        self.assertIn("first login", step5)
+        step6 = sec[sec.index("\n6. "):]
+        self.assertIn("cp OrcaSlicer.conf.bak OrcaSlicer.conf", step6)
+
+    def test_written_to_a_file_in_the_install_dir(self):
+        h = self.harness()
+        r = self.install(h, "--domain", "orca.example.com")
+        f = h.install_dir / "CONNECT-ORCASLICER.txt"
+        self.assertTrue(f.exists())
+        text = f.read_text()
+        self.assertTrue(text.startswith("Connect OrcaSlicer"))
+        self.assertIn(text.strip(), r.stdout)
+        self.assertIn('"orca_cloud_url": "https://orca.example.com",', text)
+
+    def test_print_orca_config_reprints_without_installing(self):
+        h = self.harness()
+        self.assertEqual(self.install(h, "--domain", "orca.example.com").returncode, 0)
+        (h.bin / "docker").unlink()  # nothing may run Docker now
+        (h.stubs / "git.log").unlink()
+        r = h.run("--print-orca-config")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.startswith("Connect OrcaSlicer"))
+        self.assertIn('"orca_api_url": "https://orca.example.com",', r.stdout)
+        self.assertEqual(h.calls("git"), [])
+
+    def test_print_orca_config_needs_an_install(self):
+        h = self.harness()
+        r = h.run("--print-orca-config")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(h.install_dir.exists())
 
 
 class ReRunTest(InstallScriptTestCase):
@@ -386,7 +460,8 @@ class OptionsTest(InstallScriptTestCase):
         h = self.harness()
         r = h.run("--help")
         self.assertEqual(r.returncode, 0)
-        for flag in ("--dir", "--version", "--src", "--user", "--password-stdin", "--domain", "--force", "--add-user"):
+        for flag in ("--dir", "--version", "--src", "--user", "--password-stdin", "--domain", "--force", "--add-user",
+                     "--print-orca-config"):
             self.assertIn(flag, r.stdout)
 
 
