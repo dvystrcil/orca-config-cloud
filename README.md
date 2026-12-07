@@ -587,9 +587,38 @@ an extra CA for its cloud. So Orca needs an HTTPS URL with a certificate that it
 trusts. Plain `http://127.0.0.1:8080` is only for a quick check and for a reverse proxy you
 already run on the same host.
 
+### Quick install
+
+`contrib/compose/install.sh` does the steps below for you, on Linux or macOS. On Windows, run it
+in WSL2 with Docker Desktop. It needs Docker with the Compose v2 plugin, and git. It does not
+use sudo.
+
+1. Download the script. Read it before you run it:
+
+       curl -fsSLO https://raw.githubusercontent.com/dvystrcil/orca-config-cloud/main/contrib/compose/install.sh
+       less install.sh
+
+2. Run it. It asks for a user name and a password (typed twice):
+
+       bash install.sh --domain orca.example.com
+
+   It clones the repo at a release tag into `./orca-config-cloud`, writes `users.json` (and
+   `.env` for `--domain`), builds the image and runs `docker compose --profile https up -d`.
+   It waits until the server is healthy. Then it prints the URL and the settings for
+   `OrcaSlicer.conf` (see "Point OrcaSlicer at it" below).
+   Without `--domain`, only the server starts, on `http://127.0.0.1:8080`.
+
+Run it again at any time. It keeps an existing `users.json` and `.env`. Use `--add-user` to add
+a user (it restarts the server), or `--force` to replace them (a `.bak` copy is kept).
+For a run with no prompts, give `--user NAME` and the password on stdin (`--password-stdin`) or
+in `OCC_PASSWORD`. `bash install.sh --help` lists every option.
+
+`users.json` is mode 0644, because the server runs as uid 10001 and must read it. The script
+makes the install folder mode 0700 instead, so other users of the host can't read the hashes.
+
 ### Steps
 
-You need Docker with the Compose plugin, a DNS name for the host (here `orca.example.com`),
+To do it by hand: you need Docker with the Compose plugin, a DNS name for the host (here `orca.example.com`),
 and ports 80 and 443 open to the internet for the certificate.
 
 1. Get the files and go to the compose folder:
@@ -715,6 +744,12 @@ was tested with `OCC_DOMAIN=localhost` only, which uses Caddy's own CA, not Let'
 Through Caddy it served health, the web UI and the login page, redirected HTTP to HTTPS, and
 let the same-origin check refuse a cross-site POST. `tests/test_compose.py` checks the compose
 file in CI. Where `docker compose` is installed, it also runs `docker compose config`.
+
+`install.sh` was tested on 2026-12-07 on the same kind of host, building from a local checkout
+(`--src`) with no domain: install, health, the web UI with Basic auth, `--add-user` (both users
+could log in after the restart) and a re-run that kept `users.json`. The `--domain` path and the
+clone of a release tag were not run against real Docker. `tests/test_install_script.py` runs the
+script in CI with stub `docker` and `git` commands.
 
 ## Licence
 
