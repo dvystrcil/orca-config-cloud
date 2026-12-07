@@ -223,7 +223,7 @@ class Handler(BaseHTTPRequestHandler):
             rec = store.get(query.get("id", ""))
             if rec is None:
                 return self._html(web.page("Not found", "<h1>No such preset</h1>"), 404)
-            return self._html(web.preset_page(rec, store.history(rec["id"]), system))
+            return self._html(web.preset_page(rec, store.history(rec["id"]), system, query.get("tab", "overrides")))
         if method == "GET" and path == "/ui/api/history":
             return self._json(200, store.history(query.get("id", "")))
         if method == "GET" and path == "/diff":
@@ -244,7 +244,7 @@ class Handler(BaseHTTPRequestHandler):
             if not is_uuid(pid):
                 raise BadRequest("bad id")
             store.revert(pid, commit)
-            return self._send(303, b"", "text/plain", {"Location": f"/preset?id={pid}"})
+            return self._send(303, b"", "text/plain", {"Location": f"/preset?id={pid}&tab=history"})
         return self._html(web.page("Not found", "<h1>Not found</h1>"), 404)
 
 
