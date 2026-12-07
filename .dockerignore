@@ -1,0 +1,8 @@
+# Only orca_config_cloud/ goes into the image.
+.git
+.github
+contrib
+tests
+tools
+**/__pycache__
+*.pyc

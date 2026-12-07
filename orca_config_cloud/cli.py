@@ -7,6 +7,7 @@ import getpass
 import json
 import os
 import secrets
+import signal
 import socket
 import sys
 from pathlib import Path
@@ -51,22 +52,42 @@ def _parser() -> argparse.ArgumentParser:
     lg = sub.add_parser("log", parents=[common], help="history of one preset, e.g. 'filament/My PLA'")
     lg.add_argument("key")
 
-    sv = sub.add_parser("serve", help="run the OrcaCloud-compatible server and web UI")
-    sv.add_argument("--listen", default="127.0.0.1:8080", help="host:port (default 127.0.0.1:8080)")
-    sv.add_argument("--store", type=Path, required=True, help="the server's git store (bare repo; created if missing)")
-    sv.add_argument("--users", type=Path, required=True,
-                    help='JSON file: {"users": [{"username", "password_hash", "display_name"}]}')
-    sv.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR / "server",
-                    help="token secret and refresh tokens (not in git)")
-    sv.add_argument("--profiles-dir", type=Path,
+    sv = sub.add_parser("serve", help="run the OrcaCloud-compatible server and web UI",
+                        description="Each option can also be set by the environment variable named in "
+                                    "its help (ORCA_CLOUD_*); a flag wins over the environment.")
+
+    def env(name, default=None, cast=None):
+        v = os.environ.get(f"ORCA_CLOUD_{name}")
+        if v in (None, ""):
+            return default
+        return cast(v) if cast else v
+
+    sv.add_argument("--listen", default=env("LISTEN", "127.0.0.1:8080"),
+                    help="host:port (default 127.0.0.1:8080; ORCA_CLOUD_LISTEN)")
+    sv.add_argument("--store", type=Path, default=env("STORE", cast=Path),
+                    help="the server's git store (bare repo; created if missing; ORCA_CLOUD_STORE). Required.")
+    sv.add_argument("--users", type=Path, default=env("USERS", cast=Path),
+                    help='JSON file: {"users": [{"username", "password_hash", "display_name"}]} '
+                         "(ORCA_CLOUD_USERS). Required.")
+    sv.add_argument("--state-dir", type=Path, default=env("STATE_DIR", DEFAULT_STATE_DIR / "server", Path),
+                    help="refresh tokens, and the token secret unless --jwt-secret-file (not in git; "
+                         "ORCA_CLOUD_STATE_DIR)")
+    sv.add_argument("--jwt-secret-file", type=Path, default=env("JWT_SECRET_FILE", cast=Path),
+                    help="read the access-token signing key (hex, at least 32 bytes) from this file instead of "
+                         "making one in --state-dir; it is never written (ORCA_CLOUD_JWT_SECRET_FILE)")
+    sv.add_argument("--profiles-dir", type=Path, default=env("PROFILES_DIR", cast=Path),
                     help="OrcaSlicer's system profiles dir, for the overrides view and the presets/ files "
-                         "(flatpak: /var/lib/flatpak/app/com.orcaslicer.OrcaSlicer/current/active/files/share/OrcaSlicer/profiles)")
-    sv.add_argument("--mirror", metavar="URL",
+                         "(ORCA_CLOUD_PROFILES_DIR; flatpak: /var/lib/flatpak/app/com.orcaslicer.OrcaSlicer/current/"
+                         "active/files/share/OrcaSlicer/profiles holds .opc caches, not JSON: use resources/profiles "
+                         "from the source tag)")
+    sv.add_argument("--mirror", metavar="URL", default=env("MIRROR"),
                     help="git remote to push the store's main to after each change (e.g. the NAS bare repo). "
-                         "An empty --store is seeded from it once at startup. Never force-pushed.")
-    sv.add_argument("--mirror-ssh-key", type=Path, metavar="FILE", help="SSH private key for an ssh:// --mirror")
-    sv.add_argument("--mirror-known-hosts", type=Path, metavar="FILE",
-                    help="known_hosts for an ssh:// --mirror (host keys are checked strictly)")
+                         "An empty --store is seeded from it once at startup. Never force-pushed. (ORCA_CLOUD_MIRROR)")
+    sv.add_argument("--mirror-ssh-key", type=Path, metavar="FILE", default=env("MIRROR_SSH_KEY", cast=Path),
+                    help="SSH private key for an ssh:// --mirror (ORCA_CLOUD_MIRROR_SSH_KEY)")
+    sv.add_argument("--mirror-known-hosts", type=Path, metavar="FILE", default=env("MIRROR_KNOWN_HOSTS", cast=Path),
+                    help="known_hosts for an ssh:// --mirror; host keys are checked strictly "
+                         "(ORCA_CLOUD_MIRROR_KNOWN_HOSTS)")
     hp = sub.add_parser("hash-password", help="print a password hash for the users file")
     hp.add_argument("--stdin", action="store_true", help="read the password from stdin instead of a prompt")
     return ap
@@ -114,6 +135,20 @@ def open_store(args):
     return store, mirror
 
 
+def jwt_secret(args) -> bytes:
+    """The access-token signing key: from --jwt-secret-file (a mounted secret) if given, else
+    made once in --state-dir and reused."""
+    if args.jwt_secret_file is None:
+        return load_or_create_secret(args.state_dir / "jwt-secret")
+    try:
+        key = bytes.fromhex(Path(args.jwt_secret_file).read_text().strip())
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"--jwt-secret-file {args.jwt_secret_file}: {e}")
+    if len(key) < 32:
+        raise SystemExit(f"--jwt-secret-file {args.jwt_secret_file}: need at least 32 bytes (64 hex digits)")
+    return key
+
+
 def _serve(args) -> int:
     import logging
 
@@ -123,15 +158,21 @@ def _serve(args) -> int:
 
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(name)s %(message)s")
     host, _, port = args.listen.rpartition(":")
-    auth = Auth(load_users(args.users), load_or_create_secret(args.state_dir / "jwt-secret"),
-                args.state_dir / "auth-state.json")
+    auth = Auth(load_users(args.users), jwt_secret(args), args.state_dir / "auth-state.json")
     try:
         store, mirror = open_store(args)
     except MirrorError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+
+    def _stop(signum, frame):  # SIGTERM (a pod stopping): leave serve_forever the way ^C does
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _stop)
     try:
         serve(host or "127.0.0.1", int(port), store, auth, system=store.system)
+    except KeyboardInterrupt:
+        logging.getLogger("orca_config_cloud.server").info("stopping")
     finally:
         if mirror is not None:
             mirror.flush(30)
@@ -178,8 +219,12 @@ def _print_report(r, user_dir):
 
 
 def main(argv=None) -> int:
-    args = _parser().parse_args(argv)
+    ap = _parser()
+    args = ap.parse_args(argv)
     if args.cmd == "serve":
+        missing = [f for f in ("store", "users") if getattr(args, f) is None]
+        if missing:
+            ap.error("serve needs " + " and ".join(f"--{f} (or ORCA_CLOUD_{f.upper()})" for f in missing))
         return _serve(args)
     if args.cmd == "hash-password":
         return _hash_password(args)
