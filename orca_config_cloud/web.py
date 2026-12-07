@@ -8,7 +8,7 @@ from html import escape
 from urllib.parse import quote, urlencode
 
 from .cloudstore import TYPE_FOLDERS
-from .overrides import compute_overrides
+from .overrides import _split_serialized, compute_overrides
 
 CSS = """
 :root{--bg:#fbfaf7;--fg:#1d1d1b;--muted:#6b6a65;--line:#e4e1d8;--accent:#0b6e4f;--add:#e6f4ea;--del:#fce8e6;--chg:#fff4d6}
@@ -63,7 +63,51 @@ def diff_contents(a: dict, b: dict) -> list:
     return rows
 
 
-def index_page(profiles: list, system) -> bytes:
+INDEX_TABS = (("filament", "Filament"), ("process", "Process"), ("machine", "Machine"))
+OTHER = "Other"
+
+
+def _first_value(value):
+    """The first element of a filament_type: a JSON list (system profile) or Orca's serialized string."""
+    if isinstance(value, list):
+        value = value[0] if value else None
+    elif isinstance(value, str):
+        parts = _split_serialized(value)
+        value = parts[0] if parts else None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def filament_type(content: dict, user_filaments: dict, system) -> str:
+    """The preset's filament_type: its own value, else its parent's, following user presets
+    by name and then Orca's system profiles. OTHER when nothing in the chain resolves."""
+    seen = set()
+    while True:
+        own = _first_value(content.get("filament_type"))
+        if own:
+            return own
+        parent = content.get("inherits") or ""
+        if not parent or parent in seen:
+            return OTHER
+        seen.add(parent)
+        if parent in user_filaments:
+            content = user_filaments[parent]
+            continue
+        if system:
+            real = system.parent_name("filament", parent, content.get("base_id") or "")
+            if real:
+                values, _ = system.effective("filament", real)
+                return _first_value(values.get("filament_type")) or OTHER
+        return OTHER
+
+
+def _tab(href: str, label: str, selected: bool) -> str:
+    return f'<a role="tab" href="{href}" aria-selected="{"true" if selected else "false"}">{label}</a>'
+
+
+def index_page(profiles: list, system, folder: str = "filament", ftype: str = "") -> bytes:
+    """One tab per preset type (?type=filament|process|machine), Filament by default. The Filament
+    tab has a sub-tab per filament_type (&ftype=PETG), All by default."""
+    folder = folder if folder in dict(INDEX_TABS) else "filament"
     parts = ["<h1>Presets</h1>",
              f'<p class="muted">{len(profiles)} presets. Each change Orca syncs is a commit in the store.</p>']
     options = "".join(f'<option value="HEAD:{escape(p["id"])}">{escape(TYPE_FOLDERS[p["type"]])} / '
@@ -71,18 +115,36 @@ def index_page(profiles: list, system) -> bytes:
     if len(profiles) > 1:
         parts.append(f'<form action="/diff" method="get">Compare <select name="a">{options}</select> with '
                      f'<select name="b">{options}</select> <button>Compare</button></form>')
-    for ptype, folder in TYPE_FOLDERS.items():
-        rows = [p for p in profiles if p["type"] == ptype]
-        if not rows:
-            continue
-        parts.append(f"<h2>{escape(folder)}</h2><table><tr><th>Name</th><th>Inherits</th>"
-                     "<th>Changed settings</th><th>Last change</th></tr>")
-        for p in rows:
-            changed = sum(1 for r in compute_overrides(p["content"], p["type"], system) if r["status"] != "same")
-            parts.append(f'<tr><td><a href="/preset?id={quote(p["id"])}">{escape(p["name"])}</a></td>'
-                         f'<td>{escape(p["content"].get("inherits", ""))}</td><td>{changed}</td>'
-                         f'<td>{when(p["updated_time"])}</td></tr>')
-        parts.append("</table>")
+    parts.append('<nav class="tabs" role="tablist">')
+    for name, label in INDEX_TABS:
+        count = sum(1 for p in profiles if TYPE_FOLDERS[p["type"]] == name)
+        parts.append(_tab(f"/?type={name}", f"{label} ({count})", name == folder))
+    parts.append("</nav>")
+    rows = [p for p in profiles if TYPE_FOLDERS[p["type"]] == folder]
+    if folder == "filament" and rows:
+        by_name = {p["name"]: p["content"] for p in rows}
+        types = {p["id"]: filament_type(p["content"], by_name, system) for p in rows}
+        names = sorted({t for t in types.values() if t != OTHER}, key=str.lower)
+        names += [OTHER] if OTHER in types.values() else []
+        ftype = ftype if ftype in names else ""
+        parts.append('<nav class="tabs" role="tablist">')
+        parts.append(_tab("/?type=filament", f"All ({len(rows)})", not ftype))
+        for t in names:
+            count = sum(1 for v in types.values() if v == t)
+            parts.append(_tab(f"/?type=filament&amp;ftype={quote(t)}", f"{escape(t)} ({count})", t == ftype))
+        parts.append("</nav>")
+        if ftype:
+            rows = [p for p in rows if types[p["id"]] == ftype]
+    if not rows:
+        parts.append(f'<p class="muted">No {escape(folder)} presets.</p>')
+        return page("Presets", "".join(parts))
+    parts.append("<table><tr><th>Name</th><th>Inherits</th><th>Changed settings</th><th>Last change</th></tr>")
+    for p in rows:
+        changed = sum(1 for r in compute_overrides(p["content"], p["type"], system) if r["status"] != "same")
+        parts.append(f'<tr><td><a href="/preset?id={quote(p["id"])}">{escape(p["name"])}</a></td>'
+                     f'<td>{escape(p["content"].get("inherits", ""))}</td><td>{changed}</td>'
+                     f'<td>{when(p["updated_time"])}</td></tr>')
+    parts.append("</table>")
     return page("Presets", "".join(parts))
 
 

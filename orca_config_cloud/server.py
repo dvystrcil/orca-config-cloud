@@ -219,7 +219,8 @@ class Handler(BaseHTTPRequestHandler):
         store, system = self.server.store, self.server.system
 
         if method == "GET" and path == "/":
-            return self._html(web.index_page(store.profiles(), system))
+            return self._html(web.index_page(store.profiles(), system, query.get("type", "filament"),
+                                             query.get("ftype", "")))
         if method == "GET" and path == "/preset":
             rec = store.get(query.get("id", ""))
             if rec is None:
