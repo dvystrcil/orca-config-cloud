@@ -59,7 +59,7 @@ def _parser() -> argparse.ArgumentParser:
     sv.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR / "server",
                     help="token secret and refresh tokens (not in git)")
     sv.add_argument("--profiles-dir", type=Path,
-                    help="OrcaSlicer's system profiles dir, for the overrides view "
+                    help="OrcaSlicer's system profiles dir, for the overrides view and the presets/ files "
                          "(flatpak: /var/lib/flatpak/app/com.orcaslicer.OrcaSlicer/current/active/files/share/OrcaSlicer/profiles)")
     sv.add_argument("--mirror", metavar="URL",
                     help="git remote to push the store's main to after each change (e.g. the NAS bare repo). "
@@ -102,12 +102,14 @@ def open_store(args):
     (started; None without --mirror)."""
     from .cloudstore import ProfileStore
     from .mirror import Mirror
+    from .overrides import SystemProfiles
 
+    system = SystemProfiles(args.profiles_dir, require=True) if args.profiles_dir else None
     if not args.mirror:
-        return ProfileStore(args.store), None
+        return ProfileStore(args.store, system=system), None
     mirror = Mirror(args.store, args.mirror, ssh_key=args.mirror_ssh_key, known_hosts=args.mirror_known_hosts)
     mirror.seed()
-    store = ProfileStore(args.store, on_commit=mirror.notify)
+    store = ProfileStore(args.store, on_commit=mirror.notify, system=system)
     mirror.start()
     return store, mirror
 
@@ -129,7 +131,7 @@ def _serve(args) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     try:
-        serve(host or "127.0.0.1", int(port), store, auth, args.profiles_dir)
+        serve(host or "127.0.0.1", int(port), store, auth, system=store.system)
     finally:
         if mirror is not None:
             mirror.flush(30)

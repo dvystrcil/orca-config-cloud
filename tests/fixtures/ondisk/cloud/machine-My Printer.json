@@ -1,0 +1,16 @@
+{
+  "name": "My Printer",
+  "type": "printer",
+  "inherits": "Test Printer 0.4 nozzle",
+  "version": "2.5.0.3",
+  "base_id": "GM001",
+  "printer_settings_id": "My Printer",
+  "print_host": "http://printer.local:7125",
+  "printable_area": "0x0,250x0,250x250,0x250",
+  "machine_start_gcode": "G28\\nG1 Z5 F3000 ; \\\"home\\\"\\n",
+  "nozzle_diameter": "0.4",
+  "printer_extruder_variant": "\"Direct Drive Standard\"",
+  "printer_extruder_id": "1",
+  "thumbnails": "96x96/PNG",
+  "updated_time": "1800000000"
+}

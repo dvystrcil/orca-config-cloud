@@ -40,8 +40,9 @@ class Server(ThreadingHTTPServer):
         self.store, self.auth, self.system = store, auth, system
 
 
-def make_server(addr, store, auth, profiles_dir=None) -> Server:
-    system = SystemProfiles(profiles_dir, require=True) if profiles_dir else None
+def make_server(addr, store, auth, profiles_dir=None, system=None) -> Server:
+    if system is None and profiles_dir:
+        system = SystemProfiles(profiles_dir, require=True)
     return Server(addr, store, auth, system)
 
 
@@ -248,9 +249,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._html(web.page("Not found", "<h1>Not found</h1>"), 404)
 
 
-def serve(host, port, store, auth, profiles_dir=None):
+def serve(host, port, store, auth, profiles_dir=None, system=None):
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(message)s")
-    httpd = make_server((host, port), store, auth, profiles_dir)
+    httpd = make_server((host, port), store, auth, profiles_dir, system)
     n = len(httpd.system) if httpd.system else 0
     log.info("orca-config-cloud server on %s:%d (store %s, %d system presets)", host, port, store.repo_dir, n)
     try:

@@ -1,0 +1,30 @@
+{
+	"compatible_printers": [
+		"Test Printer 0.4 nozzle",
+		"Test Printer 0.6 nozzle"
+	],
+	"enable_pressure_advance": [
+		"1"
+	],
+	"filament_extruder_variant": [
+		"Direct Drive Standard"
+	],
+	"filament_settings_id": [
+		"My PLA"
+	],
+	"filament_start_gcode": [
+		"; my start\nM104 S[nozzle_temperature] ; \"hot\"\n"
+	],
+	"filament_type": [
+		"PLA",
+		"PETG"
+	],
+	"from": "User",
+	"inherits": "Generic PLA @System",
+	"name": "My PLA",
+	"nozzle_temperature": [
+		"215",
+		"220"
+	],
+	"version": "2.5.0.3"
+}

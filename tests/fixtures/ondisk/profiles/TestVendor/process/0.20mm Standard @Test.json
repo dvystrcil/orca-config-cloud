@@ -1,0 +1,9 @@
+{
+    "type": "process",
+    "name": "0.20mm Standard @Test",
+    "inherits": "fdm_process_common",
+    "from": "system",
+    "setting_id": "GP004",
+    "instantiation": "true",
+    "outer_wall_speed": ["120"]
+}

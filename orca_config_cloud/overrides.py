@@ -22,7 +22,12 @@ Orca's serialized string ("210,215" for numbers, "\"a\";\"b\"" for strings).
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
+
+# PresetCollection::find_preset2 (src/libslic3r/Preset.cpp): a parent name with "Generic" in it
+# that is not found falls back to the OrcaFilamentLibrary preset "Generic <material> @System".
+_GENERIC = re.compile(r"^(?:.*?\b(?:\w+_)?)(Generic)\b\s+([^@]+?)\s*(?:@.*)?$")
 
 FOLDERS = ("filament", "process", "machine")
 IOT_TO_FOLDER = {"filament": "filament", "print": "process", "printer": "machine"}
@@ -132,10 +137,15 @@ class SystemProfiles:
 
     def parent_name(self, folder, inherits, base_id=""):
         """The system preset a user preset really inherits from. A parent removed upstream
-        is found by `base_id`, the setting_id of the parent it was made from; real
-        OrcaSlicer 2.5.3 re-parents such presets the same way."""
+        is found as OrcaSlicer 2.5.3 finds it (find_preset2): a "<Vendor> Generic <material>"
+        name falls back to "Generic <material> @System". Failing that, `base_id`, the
+        setting_id of the parent it was made from, finds it."""
         if inherits and self.find(folder, inherits):
             return inherits
+        if inherits and "Generic" in inherits:
+            alt = _GENERIC.sub(r"Generic \2 @System", inherits)
+            if alt != inherits and self.find(folder, alt):
+                return alt
         return self._by_setting_id.get((folder, base_id)) if base_id else None
 
     def effective(self, folder, name):

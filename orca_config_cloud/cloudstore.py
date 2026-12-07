@@ -10,6 +10,12 @@ Layout of the repository (bare, branch "main"), one commit per write:
     profiles/<filament|process|machine>/<name>.json   {id, name, type, created_time,
                                                      updated_time, content}
     deleted/<id>.json                                 {id, name, type, deleted_time}
+    presets/<filament|process|machine>/<name>.json    the same preset as the file Orca writes
+    presets/<filament|process|machine>/<name>.info    "base_id = <id>" (ondisk.py)
+
+presets/ is the old sync tool's layout, which vt350's import_presets.py reads. Each write,
+rename or delete of a profile updates its presets/ file in the same commit. Files there that
+no profile has written yet (seeded from the sync tool's history) are left alone until one does.
 
 Times come from one store-wide clock that never repeats or goes back: each write gets
 max(now, last + 1). So "everything with a time after the cursor" never misses a write that
@@ -19,6 +25,7 @@ landed in the same second as the previous pull.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -32,7 +39,8 @@ from pathlib import Path
 # this project already uses for presets (presets.PRESET_TYPES).
 TYPE_FOLDERS = {"filament": "filament", "print": "process", "printer": "machine"}
 FOLDER_TYPES = {v: k for k, v in TYPE_FOLDERS.items()}
-PROFILES, DELETED = "profiles", "deleted"
+PROFILES, DELETED, PRESETS = "profiles", "deleted", "presets"
+log = logging.getLogger("orca_config_cloud.cloudstore")
 
 _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
@@ -60,13 +68,25 @@ def profile_path(rec: dict) -> str:
     return f"{PROFILES}/{TYPE_FOLDERS[rec['type']]}/{safe_filename(rec['name'])}.json"
 
 
+def preset_paths(ptype: str, name: str):
+    """(json path, info path) in presets/, named as Orca names the file (the preset name), or
+    None if the name can't be one file name."""
+    if not name or "/" in name or "\0" in name or name in (".", "..") or name.startswith("."):
+        return None
+    base = f"{PRESETS}/{TYPE_FOLDERS[ptype]}/{name}"
+    return f"{base}.json", f"{base}.info"
+
+
 def _dump(obj) -> bytes:
     return (json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 class ProfileStore:
-    def __init__(self, repo_dir, clock=time.time, author="orca-config-cloud server", on_commit=None):
+    def __init__(self, repo_dir, clock=time.time, author="orca-config-cloud server", on_commit=None, system=None):
         self.repo_dir = Path(repo_dir)
+        # System profiles (overrides.SystemProfiles) for the presets/ files: the parent to diff
+        # against, its current name and base_id. None writes them from the content alone.
+        self.system = system
         self.clock = clock
         self.author = author
         # Called after each commit lands on main (the mirror push hook). It must not block.
@@ -154,6 +174,27 @@ class ProfileStore:
             self.on_commit()
         return commit
 
+    def _preset_writes(self, rec) -> dict:
+        """The presets/ files for a profile record. A failure is logged, never raised: the
+        sync itself must still succeed."""
+        paths = preset_paths(rec["type"], rec["name"])
+        if paths is None:
+            log.warning("presets/: %r can't be a file name; not written", rec["name"])
+            return {}
+        try:
+            from .ondisk import render
+
+            data, info = render(rec["content"], TYPE_FOLDERS[rec["type"]], rec["name"], self.system)
+        except Exception:  # noqa: BLE001
+            log.exception("presets/: rendering %s/%s failed; not written", TYPE_FOLDERS[rec["type"]], rec["name"])
+            return {}
+        return dict(zip(paths, (data, info)))
+
+    @staticmethod
+    def _preset_deletes(rec, keep=None) -> list:
+        paths = preset_paths(rec["type"], rec["name"])
+        return [] if paths is None or paths == keep else list(paths)
+
     # -- state ------------------------------------------------------------------------------
     def _load(self):
         head = self.head()
@@ -240,8 +281,12 @@ class ProfileStore:
                 deletes.append(profile_path(current))
             if pid in self._deleted:
                 deletes.append(f"{DELETED}/{pid}.json")
+            writes = {path: _dump(rec)}
+            if current is not None:
+                deletes += self._preset_deletes(current, keep=preset_paths(ptype, name))
+            writes.update(self._preset_writes(rec))
             verb = "update" if current else "create"
-            self._commit({path: _dump(rec)}, deletes,
+            self._commit(writes, deletes,
                          message or f"{verb} {TYPE_FOLDERS[ptype]}/{name}" + (" (force)" if force else ""))
             self._profiles[pid] = rec
             self._deleted.pop(pid, None)
@@ -253,7 +298,8 @@ class ProfileStore:
             if current is None:
                 return 204
             tomb = {"id": pid, "name": current["name"], "type": current["type"], "deleted_time": self._tick()}
-            self._commit({f"{DELETED}/{pid}.json": _dump(tomb)}, [profile_path(current)],
+            self._commit({f"{DELETED}/{pid}.json": _dump(tomb)},
+                         [profile_path(current)] + self._preset_deletes(current),
                          f"delete {TYPE_FOLDERS[current['type']]}/{current['name']}")
             del self._profiles[pid]
             self._deleted[pid] = tomb
