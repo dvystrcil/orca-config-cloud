@@ -65,10 +65,12 @@ def _dump(obj) -> bytes:
 
 
 class ProfileStore:
-    def __init__(self, repo_dir, clock=time.time, author="orca-config-cloud server"):
+    def __init__(self, repo_dir, clock=time.time, author="orca-config-cloud server", on_commit=None):
         self.repo_dir = Path(repo_dir)
         self.clock = clock
         self.author = author
+        # Called after each commit lands on main (the mirror push hook). It must not block.
+        self.on_commit = on_commit
         self._lock = threading.RLock()
         self._ensure_repo()
         self._load()
@@ -148,6 +150,8 @@ class ProfileStore:
         commit = self._git(*args, input=message.encode(), env=who).stdout.decode().strip()
         # Compare-and-swap on the branch: a concurrent writer outside this process fails loudly.
         self._git("update-ref", "refs/heads/main", commit, parent or "0" * 40)
+        if self.on_commit is not None:
+            self.on_commit()
         return commit
 
     # -- state ------------------------------------------------------------------------------

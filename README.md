@@ -250,7 +250,7 @@ For a native (non-flatpak) install, copy `~/.config/OrcaSlicer` instead.
 - Not yet checked: a scheduled sync over SSH between two real machines over days of use.
 
 ### Tests
-`python3 -m unittest` runs **129 tests, all passing** (70 for the sync tool, 59 for the server in section 7). They cover `.info` parsing and
+`python3 -m unittest` runs **150 tests, all passing** (70 for the sync tool, 80 for the server in section 7, including its mirror push). They cover `.info` parsing and
 rendering, scanning, conflict copies, the planner (every row of the table above, plus a
 "nothing is ever lost" property), the git store (round trip, history, deletes, race
 detection, portable `.info` only), the local writer (flock wait and timeout,
@@ -390,6 +390,28 @@ Then, with OrcaSlicer closed, set these in `OrcaSlicer.conf` → `"app"`. Use th
 for all three: `orca_api_url`, `orca_auth_url` and `orca_cloud_url`. Also set
 `"stealth_mode": false` and `"sync_user_preset": true`. Start Orca and log in.
 
+### Mirroring the store (`--mirror`)
+
+    python3 -m orca_config_cloud serve ... --mirror ssh://git@nas/srv/git/orca-presets.git \
+        --mirror-ssh-key /etc/orca/ssh/id_ed25519 --mirror-known-hosts /etc/orca/ssh/known_hosts
+
+With `--mirror URL`, every store commit (a push, delete or revert) is pushed to the mirror's
+`main` by a background thread (`orca_config_cloud/mirror.py`):
+- The sync request never waits for the push and never fails because of it.
+- A failed push is logged as a warning and tried again on the next write. The server also
+  pushes once at startup, so a restart retries anything left over.
+- The mirror is never force-pushed. If its `main` has commits the store lacks, the push is
+  rejected and logged at ERROR as `MIRROR DIVERGED`. Every later write logs it again until
+  someone reconciles the mirror by hand.
+- Seeding: if `--store` has no `main` yet, the server first fetches the mirror's `main` into
+  it. Its commits then sit on top of the mirror's history (for example, the sync tool's
+  `presets/` history), so every push is a fast-forward. If the store is empty and the mirror
+  can't be read, `serve` exits with status 2. Starting a fresh history would make every later
+  push a non-fast-forward. An empty mirror (no `main`) starts an empty store.
+- SSH: `--mirror-ssh-key` and `--mirror-known-hosts` make git run
+  `ssh -o BatchMode=yes -i KEY -o IdentitiesOnly=yes -o UserKnownHostsFile=FILE -o StrictHostKeyChecking=yes`.
+  Without them, git uses `GIT_SSH_COMMAND` or ssh's own defaults.
+
 Security notes:
 - The web UI uses HTTP Basic auth with the same users, so serve it over HTTPS outside localhost.
   The client sets `tls_verify(true)`, so an HTTPS URL needs a certificate it trusts.
@@ -403,7 +425,7 @@ Security notes:
   next start. The preset that did not migrate is named `Elegoo Rapid PETG`. That name is a
   `renamed_from` alias of the system preset `Elegoo Rapid PETG @System`, so Orca does not load
   it as a user preset, with or without this server. Renaming the preset fixes it.)
-- Deployment: a container and an HTTPS hostname.
+- Deployment: a container and an HTTPS hostname (#9).
 - Moving over from the timer-based sync. After login Orca moves presets from
   `user/default` to `user/<user_id>`, so stop the timer first: one writer per store.
 - Bundles (sharing a set of presets) and a link to Moonraker print history.
