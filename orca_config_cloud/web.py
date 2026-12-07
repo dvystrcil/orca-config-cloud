@@ -63,26 +63,35 @@ def diff_contents(a: dict, b: dict) -> list:
     return rows
 
 
-def index_page(profiles: list, system) -> bytes:
+INDEX_TABS = (("filament", "Filament"), ("process", "Process"), ("machine", "Machine"))
+
+
+def index_page(profiles: list, system, folder: str = "filament") -> bytes:
+    """One tab per preset type (?type=filament|process|machine), Filament by default."""
+    folder = folder if folder in dict(INDEX_TABS) else "filament"
     parts = ["<h1>Presets</h1>",
-             f'<p class="muted">{len(profiles)} presets. Each change Orca syncs is a commit in the store.</p>']
-    options = "".join(f'<option value="HEAD:{escape(p["id"])}">{escape(TYPE_FOLDERS[p["type"]])} / '
-                      f'{escape(p["name"])}</option>' for p in profiles)
-    if len(profiles) > 1:
+             f'<p class="muted">{len(profiles)} presets. Each change Orca syncs is a commit in the store.</p>',
+             '<nav class="tabs" role="tablist">']
+    for name, label in INDEX_TABS:
+        count = sum(1 for p in profiles if TYPE_FOLDERS[p["type"]] == name)
+        parts.append(f'<a role="tab" href="/?type={name}" '
+                     f'aria-selected="{"true" if name == folder else "false"}">{label} ({count})</a>')
+    parts.append("</nav>")
+    rows = [p for p in profiles if TYPE_FOLDERS[p["type"]] == folder]
+    if len(rows) > 1:
+        options = "".join(f'<option value="HEAD:{escape(p["id"])}">{escape(p["name"])}</option>' for p in rows)
         parts.append(f'<form action="/diff" method="get">Compare <select name="a">{options}</select> with '
                      f'<select name="b">{options}</select> <button>Compare</button></form>')
-    for ptype, folder in TYPE_FOLDERS.items():
-        rows = [p for p in profiles if p["type"] == ptype]
-        if not rows:
-            continue
-        parts.append(f"<h2>{escape(folder)}</h2><table><tr><th>Name</th><th>Inherits</th>"
-                     "<th>Changed settings</th><th>Last change</th></tr>")
-        for p in rows:
-            changed = sum(1 for r in compute_overrides(p["content"], p["type"], system) if r["status"] != "same")
-            parts.append(f'<tr><td><a href="/preset?id={quote(p["id"])}">{escape(p["name"])}</a></td>'
-                         f'<td>{escape(p["content"].get("inherits", ""))}</td><td>{changed}</td>'
-                         f'<td>{when(p["updated_time"])}</td></tr>')
-        parts.append("</table>")
+    if not rows:
+        parts.append(f'<p class="muted">No {escape(folder)} presets.</p>')
+        return page("Presets", "".join(parts))
+    parts.append("<table><tr><th>Name</th><th>Inherits</th><th>Changed settings</th><th>Last change</th></tr>")
+    for p in rows:
+        changed = sum(1 for r in compute_overrides(p["content"], p["type"], system) if r["status"] != "same")
+        parts.append(f'<tr><td><a href="/preset?id={quote(p["id"])}">{escape(p["name"])}</a></td>'
+                     f'<td>{escape(p["content"].get("inherits", ""))}</td><td>{changed}</td>'
+                     f'<td>{when(p["updated_time"])}</td></tr>')
+    parts.append("</table>")
     return page("Presets", "".join(parts))
 
 
