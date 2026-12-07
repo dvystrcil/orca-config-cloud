@@ -1,0 +1,10 @@
+{
+  "name": "My Root PLA",
+  "type": "filament",
+  "inherits": "",
+  "version": "2.5.0.3",
+  "filament_id": "P1234567",
+  "filament_settings_id": "\"My Root PLA\"",
+  "nozzle_temperature": "205",
+  "filament_type": "PLA"
+}

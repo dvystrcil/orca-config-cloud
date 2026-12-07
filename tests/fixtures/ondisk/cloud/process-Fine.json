@@ -1,0 +1,12 @@
+{
+  "name": "0.20mm Fine",
+  "type": "print",
+  "inherits": "0.20mm Standard @Test",
+  "version": "2.5.0.3",
+  "print_settings_id": "0.20mm Fine",
+  "outer_wall_speed": "80",
+  "wall_loops": "3",
+  "sparse_infill_density": "15%",
+  "print_extruder_id": "1",
+  "print_extruder_variant": "\"Direct Drive Standard\""
+}

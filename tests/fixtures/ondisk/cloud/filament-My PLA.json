@@ -1,0 +1,16 @@
+{
+  "name": "My PLA",
+  "type": "filament",
+  "inherits": "Generic PLA @System",
+  "version": "2.5.0.3",
+  "base_id": "GFSL99",
+  "filament_settings_id": "\"My PLA\"",
+  "nozzle_temperature": "215,220",
+  "filament_start_gcode": "\"; my start\\nM104 S[nozzle_temperature] ; \\\"hot\\\"\\n\"",
+  "filament_extruder_variant": "\"Direct Drive Standard\"",
+  "compatible_printers": "\"Test Printer 0.4 nozzle\";\"Test Printer 0.6 nozzle\"",
+  "filament_type": "PLA;PETG",
+  "pressure_advance": "0.02",
+  "filament_retraction_length": "nil",
+  "enable_pressure_advance": "1"
+}

@@ -1,0 +1,16 @@
+{
+    "type": "filament",
+    "name": "fdm_filament_common",
+    "from": "system",
+    "instantiation": "false",
+    "compatible_printers": [],
+    "enable_pressure_advance": ["0"],
+    "filament_extruder_variant": ["Direct Drive Standard"],
+    "filament_flow_ratio": ["1"],
+    "filament_retraction_length": ["nil"],
+    "filament_settings_id": [""],
+    "filament_start_gcode": ["; filament start gcode\n"],
+    "filament_type": ["PLA"],
+    "nozzle_temperature": ["200"],
+    "pressure_advance": ["0.02"]
+}

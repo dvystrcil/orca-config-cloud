@@ -250,7 +250,7 @@ For a native (non-flatpak) install, copy `~/.config/OrcaSlicer` instead.
 - Not yet checked: a scheduled sync over SSH between two real machines over days of use.
 
 ### Tests
-`python3 -m unittest` runs **150 tests, all passing** (70 for the sync tool, 80 for the server in section 7, including its mirror push). They cover `.info` parsing and
+`python3 -m unittest` runs **174 tests, all passing** (70 for the sync tool, 104 for the server in section 7, including its mirror push and `presets/` files). They cover `.info` parsing and
 rendering, scanning, conflict copies, the planner (every row of the table above, plus a
 "nothing is ever lost" property), the git store (round trip, history, deletes, race
 detection, portable `.info` only), the local writer (flock wait and timeout,
@@ -353,13 +353,45 @@ flowchart LR
   A revert writes the old version as a new commit with a new `updated_time`, so Orca pulls it
   like any other change.
 
-### Why a separate store layout
+### Why a separate store layout, and how `presets/` is kept up to date
 Orca syncs only the values that differ from the parent, each serialized as Orca's config
 string (`"210,215"`, not `["210", "215"]`). The server stores them exactly as sent, as
 `profiles/<filament|process|machine>/<name>.json` with the id and the times, so what it hands
-back is byte-for-byte what it got. The `presets/` tree written by the sync tool (section 2)
-holds whole files in Orca's on-disk form, and the two would not diff cleanly. One repository
-can hold both trees.
+back is byte-for-byte what it got.
+
+The `presets/` tree written by the sync tool (section 2) holds whole files in Orca's on-disk
+form. vt350's `platform/parts/import_presets.py` reads it. So each server commit that writes,
+renames or deletes a profile also writes, moves or deletes `presets/<type>/<name>.json` and
+its `.info`, in the same commit (`orca_config_cloud/ondisk.py`). The file is what OrcaSlicer
+2.5.3 itself writes when it pulls that profile:
+- `load_user_preset` lays the content over the parent, and `Preset::save` writes the options
+  that differ from it, plus the extruder variant keys.
+- `save_to_json` writes vectors as lists and unescapes strings. It sorts the keys, indents with
+  one tab and adds `"from": "User"`.
+- `inherits` is rewritten to the parent's current name, and `base_id` comes from the parent if
+  the content has none.
+
+The `.info` holds only `base_id = <id>`, as the sync tool wrote it.
+
+Which options are lists comes from `orca_config_cloud/option_types.json`. It is generated from
+`src/libslic3r/PrintConfig.cpp` at the tag you run:
+
+    git -C OrcaSlicer show v2.5.3:src/libslic3r/PrintConfig.cpp > /tmp/PrintConfig.cpp
+    python3 tools/gen_option_types.py /tmp/PrintConfig.cpp > orca_config_cloud/option_types.json
+
+Without `--profiles-dir`, or when the parent can't be found even by `base_id`, the file is
+written from the content alone. Values equal to the parent are then not dropped, and
+`inherits` stays as sent. Orca itself would skip such a preset, but vt350 still sees it. A
+name that can't be a file name (it holds a `/`) gets no `presets/` file, and a warning is
+logged. Files seeded from the sync tool's history stay as they were until the server writes
+that preset. The first write replaces the file at the same path.
+
+Checked on 2026-12-06 against the owner's real presets, read-only. Each of the 11 presets
+OrcaSlicer 2.5.x had saved was serialized back into cloud content and rendered. 9 came out
+byte-for-byte identical. The other 2 differ only because their parent was removed upstream.
+Their old files still name it, and the render re-parents them as Orca does on load. A store
+written this way also passed vt350's `import_presets.py`, with the private print-host keys
+blanked.
 
 ### The overrides view needs JSON system profiles
 The flatpak ships each vendor's system presets as a binary `<Vendor>.opc` cache, which this does
@@ -371,11 +403,13 @@ for example:
 The server refuses a directory with no JSON presets in it rather than show every parent as
 missing. Parents are found inside the vendor first (each vendor has its own
 `fdm_filament_common`), then anywhere. Old names are followed through `renamed_from`.
-Upstream sometimes removes a parent and leaves no alias. Then the preset's `base_id` (the
-`setting_id` of the parent it was made from) finds it. That is what the real Orca did: 38 of
-the owner's presets inherit `Elegoo Generic PLA` or `Elegoo Generic PETG`, which upstream removed
-in commit `5c29ec73ee`. Orca loaded them and pushed them under `Generic PLA @System` and
-`Generic PETG @System`. A parent that still can't be found is shown as such.
+Upstream sometimes removes a parent and leaves no alias. Orca 2.5.3 (`find_preset2`) then
+maps a name with `Generic` in it to the library preset `Generic <material> @System`, and so
+does this. Failing that, the preset's `base_id` (the `setting_id` of the parent it was made
+from) finds it. 38 of the owner's presets inherit `Elegoo Generic PLA` or `Elegoo Generic PETG`,
+which upstream removed in commit `5c29ec73ee`. Orca loaded them and pushed them under
+`Generic PLA @System` and `Generic PETG @System`. A parent that still can't be found is shown
+as such.
 
 ### Running it
 
