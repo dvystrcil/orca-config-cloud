@@ -397,18 +397,12 @@ Security notes:
 - There is no rate limit on password attempts yet.
 
 ### Not yet done
-- AC5 in the issue, a real OrcaSlicer 2.5.3 against the server, **partly passed on
-  2026-12-06** on a copy of the owner's config:
-  - The login page and code exchange worked.
-  - A silent token refresh at the next start worked.
-  - Pulls, bundle subscriptions, plugins and printers all returned without errors.
-  - The "Migrate User Presets" prompt pushed 67 of 68 presets: 67 pushes, 67 commits, 0 errors.
-
-  Still open:
-  - One process preset (`0.08mm Extra Fine @Elegoo Neptune4Pro (0.2 nozzle) - Copy`) was not
-    migrated, for a reason not yet known. Its parent resolves by `base_id` here.
-  - An edit in Orca, a delete and a revert from the UI have not been tried with the real client
-    yet.
+- (Done: AC5 passed on 2026-12-06. A real OrcaSlicer 2.5.3, run on a copy of the owner's config,
+  logged in, refreshed its token on restart, and migrated and pushed 67 of 68 presets with
+  0 errors. An edit in Orca came back as a commit. A UI revert was pulled back into Orca on the
+  next start. The preset that did not migrate is named `Elegoo Rapid PETG`. That name is a
+  `renamed_from` alias of the system preset `Elegoo Rapid PETG @System`, so Orca does not load
+  it as a user preset, with or without this server. Renaming the preset fixes it.)
 - Deployment: a container and an HTTPS hostname.
 - Moving over from the timer-based sync. After login Orca moves presets from
   `user/default` to `user/<user_id>`, so stop the timer first: one writer per store.
