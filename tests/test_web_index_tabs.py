@@ -2,8 +2,11 @@
 
 import unittest
 import uuid
+from pathlib import Path
 
 from tests.server_helpers import ServerCase
+
+FIXTURE_PROFILES = Path(__file__).parent / "fixtures" / "ondisk" / "profiles"
 
 
 class IndexTabsTest(ServerCase, unittest.TestCase):
@@ -52,11 +55,70 @@ class IndexTabsTest(ServerCase, unittest.TestCase):
         _, html = self.get("/?type=nope")
         self.assertIn('href="/?type=filament" aria-selected="true"', html)
 
-    def test_compare_lists_only_the_tabs_presets(self):
-        # Comparing a filament with a printer makes no sense; the selects follow the tab.
+    def test_compare_still_lists_every_preset(self):
+        # The owner keeps Compare as it was: every preset, on every tab.
+        _, html = self.get("/?type=process")
+        self.assertIn("filament / My PLA</option>", html)
+        self.assertIn("machine / My Printer</option>", html)
+
+
+
+class FilamentTypeTabsTest(ServerCase, unittest.TestCase):
+    """On the Filament tab, one sub-tab per filament_type, resolved through the parent chain."""
+    profiles_dir = FIXTURE_PROFILES
+
+    def setUp(self):
+        super().setUp()
+        self.session = self.login_session()
+        presets = [
+            ("Plain PLA", {"inherits": "Generic PLA @System"}),                      # PLA from the system parent
+            ("Own PETG", {"inherits": "Generic PLA @System", "filament_type": "PETG"}),  # its own value wins
+            ("My ASA-CF", {"inherits": "Generic PLA @System", "filament_type": "ASA-CF"}),
+            ("Child of ASA-CF", {"inherits": "My ASA-CF"}),                          # parent is a user preset
+            ("Orphan", {"inherits": "No Such Parent"}),                              # unresolvable
+        ]
+        for name, extra in presets:
+            st, _ = self.request("POST", "/api/v1/sync/push",
+                                 {"id": str(uuid.uuid4()), "name": name,
+                                  "content": {"name": name, "type": "filament"} | extra}, self.bearer())
+            self.assertEqual(st, 200)
+
+    def get(self, path):
+        return self.request("GET", path, headers=self.basic(), raw=True)
+
+    def test_sub_tabs_by_type_with_counts_all_first_other_last(self):
         _, html = self.get("/?type=filament")
-        self.assertIn(">My PETG</option>", html.replace("filament / ", ""))
-        self.assertNotIn("My Printer</option>", html)
+        labels = ["All (5)", "ASA-CF (2)", "PETG (1)", "PLA (1)", "Other (1)"]
+        positions = [html.index(label) for label in labels]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('href="/?type=filament&amp;ftype=ASA-CF"', html)
+
+    def test_all_is_the_default_sub_tab(self):
+        _, html = self.get("/?type=filament")
+        self.assertIn('href="/?type=filament" aria-selected="true">All (5)', html)
+        for name in ("Plain PLA", "Own PETG", "My ASA-CF", "Child of ASA-CF", "Orphan"):
+            self.assertIn(f">{name}</a>", html)
+
+    def test_a_sub_tab_shows_only_that_type(self):
+        _, html = self.get("/?type=filament&ftype=ASA-CF")
+        self.assertIn('href="/?type=filament&amp;ftype=ASA-CF" aria-selected="true"', html)
+        self.assertIn(">My ASA-CF</a>", html)
+        self.assertIn(">Child of ASA-CF</a>", html)
+        self.assertNotIn(">Plain PLA</a>", html)
+        self.assertNotIn(">Own PETG</a>", html)
+
+    def test_other_holds_unresolvable_presets(self):
+        _, html = self.get("/?type=filament&ftype=Other")
+        self.assertIn(">Orphan</a>", html)
+        self.assertNotIn(">Plain PLA</a>", html)
+
+    def test_unknown_sub_tab_falls_back_to_all(self):
+        _, html = self.get("/?type=filament&ftype=Nope")
+        self.assertIn('href="/?type=filament" aria-selected="true">All (5)', html)
+
+    def test_process_tab_has_no_filament_sub_tabs(self):
+        _, html = self.get("/?type=process")
+        self.assertNotIn("ftype=", html)
 
 
 if __name__ == "__main__":
