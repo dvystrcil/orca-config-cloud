@@ -1,0 +1,12 @@
+# Caddy in front of orca-config-cloud (compose.yaml, `--profile https`).
+#
+# OCC_DOMAIN comes from .env, e.g. OCC_DOMAIN=orca.example.com. That DNS name must point at
+# this host, and ports 80 and 443 must reach it from the internet: Caddy gets and renews a
+# Let's Encrypt certificate by itself. To get expiry notices, add a global options block
+# with `email you@example.com` above the site block.
+#
+# Caddy passes the Host header through unchanged; the web UI's same-origin check needs it.
+{$OCC_DOMAIN} {
+	encode gzip
+	reverse_proxy orca-config-cloud:8080
+}

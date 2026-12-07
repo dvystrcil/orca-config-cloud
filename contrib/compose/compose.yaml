@@ -1,0 +1,86 @@
+# Run orca-config-cloud yourself: the server, and optionally Caddy in front of it for HTTPS.
+# Steps: README.md, "Run it yourself with Docker Compose".
+#
+#   docker compose up -d                    # the server only, on http://127.0.0.1:8080
+#   docker compose --profile https up -d    # plus Caddy: https://$OCC_DOMAIN with a Let's Encrypt cert
+#
+# OrcaSlicer checks the server's TLS certificate, so Orca itself needs the HTTPS URL.
+# Files next to this one: users.json (your users; from users.json.example), .env (from
+# .env.example; for Caddy) and Caddyfile.
+
+services:
+  orca-config-cloud:
+    # Built from a release tag of the public repo: no clone needed. To upgrade, change the tag,
+    # then `docker compose build --pull && docker compose up -d`.
+    build: https://github.com/dvystrcil/orca-config-cloud.git#v0.2.0
+    # From a local clone instead (this file is in contrib/compose/):
+    # build: ../..
+    image: orca-config-cloud:local
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp  # HOME; nothing else is written outside /data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      # The git store (/data/store.git) and the login state (/data/state, which also holds
+      # the token signing key, made on first start). Back this up: README.
+      - occ-data:/data
+      - type: bind
+        source: ./users.json
+        target: /etc/orca-config-cloud/users.json
+        read_only: true
+        bind:
+          create_host_path: false  # fail if it is missing, rather than mount an empty directory
+    # environment:
+      # Optional: push every store commit to a git mirror (e.g. a bare repo on a NAS).
+      # The key file must be readable by uid 10001: `sudo chown 10001:10001 mirror_key && chmod 0400 mirror_key`.
+      # ORCA_CLOUD_MIRROR: ssh://git@nas.example.com/srv/git/orca-presets.git
+      # ORCA_CLOUD_MIRROR_SSH_KEY: /run/secrets/mirror_key
+      # ORCA_CLOUD_MIRROR_KNOWN_HOSTS: /run/secrets/mirror_known_hosts
+    # secrets:
+      # - mirror_key
+      # - mirror_known_hosts
+    ports:
+      # Localhost only: plain HTTP is for a quick check and for a reverse proxy on this host.
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
+  caddy:
+    # Optional (`--profile https`): HTTPS on ports 80 and 443 with a Let's Encrypt
+    # certificate for $OCC_DOMAIN. The host must be reachable from the internet on both.
+    profiles: ["https"]
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b  # 2.11.9
+    environment:
+      OCC_DOMAIN: ${OCC_DOMAIN:-}  # from .env; Caddy refuses to start without it
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data  # the certificates and the ACME account: keep it
+      - caddy-config:/config
+    depends_on:
+      orca-config-cloud:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  occ-data:
+  caddy-data:
+  caddy-config:
+
+# secrets:
+  # mirror_key:
+    # file: ./mirror_key
+  # mirror_known_hosts:
+    # file: ./mirror_known_hosts

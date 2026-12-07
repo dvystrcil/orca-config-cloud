@@ -512,6 +512,152 @@ Security notes:
   `user/default` to `user/<user_id>`, so stop the timer first: one writer per store.
 - Bundles (sharing a set of presets) and a link to Moonraker print history.
 
+## 8. Run it yourself with Docker Compose
+
+`contrib/compose/` runs the server for you and your friends on one host with Docker Compose.
+It holds `compose.yaml`, a `Caddyfile` for HTTPS, and two examples: `users.json.example` and
+`.env.example`.
+
+- **orca-config-cloud** is built from a release tag of this repo (`build:` in `compose.yaml`).
+  It runs as uid 10001 on a read-only root. The store and login state live in the named volume
+  `occ-data`. Port 8080 is published on 127.0.0.1 only.
+- **caddy** is optional (`--profile https`). It serves `https://$OCC_DOMAIN` on ports 80 and 443
+  and gets a Let's Encrypt certificate by itself.
+
+OrcaSlicer checks the server's certificate (`tls_verify(true)`), and it has no setting to trust
+an extra CA for its cloud. So Orca needs an HTTPS URL with a certificate that its OS already
+trusts. Plain `http://127.0.0.1:8080` is only for a quick check and for a reverse proxy you
+already run on the same host.
+
+### Steps
+
+You need Docker with the Compose plugin, a DNS name for the host (here `orca.example.com`),
+and ports 80 and 443 open to the internet for the certificate.
+
+1. Get the files and go to the compose folder:
+
+       git clone https://github.com/dvystrcil/orca-config-cloud.git
+       cd orca-config-cloud/contrib/compose
+
+2. Make the users file. Run `hash-password` once per user; it asks for the password and prints a hash:
+
+       cp users.json.example users.json
+       docker compose run --rm orca-config-cloud hash-password
+
+   The first run builds the image, which takes a few minutes. Put each hash in `users.json`:
+
+       {"users": [
+         {"username": "me", "password_hash": "pbkdf2_sha256$600000$...", "display_name": "Me"},
+         {"username": "friend", "password_hash": "pbkdf2_sha256$600000$...", "display_name": "Friend"}
+       ]}
+
+   Keep the file readable by uid 10001 (mode 0644 is enough). The server reads it at start, so
+   restart the server after a change: `docker compose restart orca-config-cloud`.
+3. Set your domain:
+
+       cp .env.example .env      # then set OCC_DOMAIN=orca.example.com
+
+4. Start the server and Caddy:
+
+       docker compose --profile https up -d
+       curl https://orca.example.com/api/v1/health      # {"status": "ok"}
+
+   Without `--profile https` only the server starts, on `http://127.0.0.1:8080`.
+5. Open `https://orca.example.com/` in a browser. It asks for a username and password (HTTP
+   Basic auth, the users from `users.json`). It shows the presets and their history.
+
+### Point OrcaSlicer at it
+
+Orca keeps its settings in `OrcaSlicer.conf`, in its configuration folder. Orca opens that
+folder from **Help → Show Configuration Folder**. The usual places are:
+
+| Orca build | Configuration folder |
+|---|---|
+| Linux flatpak | `~/.var/app/com.orcaslicer.OrcaSlicer/config/OrcaSlicer/` |
+| Linux AppImage | `~/.config/OrcaSlicer/` |
+| Windows | `%APPDATA%\OrcaSlicer\` |
+| macOS | `~/Library/Application Support/OrcaSlicer/` |
+
+A portable install with a `data_dir` folder next to the program uses that folder instead.
+
+CAUTION: Close OrcaSlicer before you edit the file. Orca writes `OrcaSlicer.conf` while it
+runs and when it closes, so it can overwrite your edit.
+
+1. Close OrcaSlicer.
+2. Make a backup copy: `cp OrcaSlicer.conf OrcaSlicer.conf.bak`.
+3. In the `"app"` section, set these keys. Use the same base URL for all three URLs, with no
+   trailing slash:
+
+       "orca_api_url": "https://orca.example.com",
+       "orca_auth_url": "https://orca.example.com",
+       "orca_cloud_url": "https://orca.example.com",
+       "stealth_mode": false,
+       "sync_user_preset": true,
+
+   Keep the JSON valid: a comma after each key except the last one in the section.
+4. Start OrcaSlicer and log in with a username and password from `users.json`.
+
+Orca syncs only when stealth mode is off and `sync_user_preset` is true (section 1). Turning
+stealth mode off also turns on Orca's other calls to the internet, such as its preset updater.
+
+On the first login, Orca moves from `user/default` to a folder for your account, and it can
+copy your existing presets there (section 1). It then pushes them to the server. In a test
+with a real OrcaSlicer 2.5.3, 67 of 68 presets moved over (section 7, "Not yet done").
+
+To go back, close Orca and restore `OrcaSlicer.conf.bak`.
+
+### Backups
+
+The store is a git repository in the `occ-data` volume, with one commit per change. Copy it out
+as a git bundle, then clone the bundle wherever you keep backups:
+
+    docker compose exec -T orca-config-cloud git --git-dir /data/store.git bundle create - --all > orca-store.bundle
+    git clone --mirror orca-store.bundle orca-store.git
+
+For a copy after every change, set `ORCA_CLOUD_MIRROR` (a git remote, for example a bare repo
+on a NAS over ssh). See the commented lines in `compose.yaml` and "Mirroring the store" in
+section 7. The login state in `/data/state` needs no backup: without it, everyone logs in again.
+
+WARNING: `docker compose down -v` deletes the `occ-data` volume, and with it the store. Use
+`docker compose down` without `-v` to stop the server and keep the data.
+
+### Upgrading
+
+1. Change the tag in the `build:` line of `compose.yaml`, for example `#v0.2.0` to the new
+   release (`gh release list --repo dvystrcil/orca-config-cloud`).
+2. Rebuild and restart:
+
+       docker compose build --pull
+       docker compose --profile https up -d
+
+To build from your clone instead of a tag, use `build: ../..` in `compose.yaml` and run
+`git pull` before you rebuild.
+
+### Other ways to get a certificate
+
+The Caddy service needs a public DNS name and ports 80 and 443 open to the internet. If the
+server is on a LAN only, these can work instead. None of them was tested with this setup.
+
+- **DNS challenge.** Let's Encrypt checks a DNS TXT record instead of connecting to the host,
+  so the host can stay private. Caddy needs a plugin for your DNS provider (`caddy-dns/...`),
+  which the official image does not include. You build your own Caddy image with `xcaddy`.
+- **Tailscale.** If every machine that runs Orca is on your tailnet, `tailscale cert` gives the
+  host a publicly trusted certificate for its `*.ts.net` name. Caddy can also get one from
+  `tailscaled` by itself.
+- **Your own CA or a self-signed certificate.** Not tested. Orca has no setting for a cloud
+  CA. Which certificates it trusts depends on how it was built: at v2.5.3, a static Linux
+  build reads `SSL_CERT_FILE` or a distro CA bundle (`src/slic3r/Utils/Http.cpp:51-93`). What
+  the flatpak, Windows and macOS builds use was not checked. Do not count on it.
+
+Tested on 2026-12-06 on one Linux host with Docker 29 and Compose 2.40, with no Orca: built the
+image from the `v0.2.0` tag and from a clone; ran `hash-password` with and without
+`--stdin`; checked health, a PKCE login and a push through the API, the web UI with Basic auth,
+and a backup bundle; then checked that the store was still there after `down` and `up`. Caddy
+was tested with `OCC_DOMAIN=localhost` only, which uses Caddy's own CA, not Let's Encrypt.
+Through Caddy it served health, the web UI and the login page, redirected HTTP to HTTPS, and
+let the same-origin check refuse a cross-site POST. `tests/test_compose.py` checks the compose
+file in CI. Where `docker compose` is installed, it also runs `docker compose config`.
+
 ## Licence
 
 orca-config-cloud is released under the [MIT License](LICENSE).
