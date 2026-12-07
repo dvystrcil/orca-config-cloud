@@ -7,12 +7,11 @@ import json
 from html import escape
 from urllib.parse import quote, urlencode
 
+from . import themes
 from .cloudstore import TYPE_FOLDERS
 from .overrides import _split_serialized, compute_overrides
 
 CSS = """
-:root{--bg:#fbfaf7;--fg:#1d1d1b;--muted:#6b6a65;--line:#e4e1d8;--accent:#0b6e4f;--add:#e6f4ea;--del:#fce8e6;--chg:#fff4d6}
-@media (prefers-color-scheme:dark){:root{--bg:#161614;--fg:#ecebe6;--muted:#9c9a92;--line:#33322e;--accent:#4fc39a;--add:#1d3326;--del:#3a2220;--chg:#3a3218}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
 main{max-width:1100px;margin:0 auto;padding:24px}a{color:var(--accent)}h1{font-size:22px;margin:0 0 4px}
 h2{font-size:16px;margin:28px 0 8px;text-transform:capitalize}.muted{color:var(--muted)}
@@ -25,15 +24,92 @@ li.version form{margin:0 0 0 auto}
 nav.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:20px 0 16px}
 nav.tabs a{padding:8px 14px;text-decoration:none;color:var(--muted);border:1px solid transparent;border-bottom:0;border-radius:6px 6px 0 0;margin-bottom:-1px}
 nav.tabs a[aria-selected="true"]{color:var(--fg);border-color:var(--line);background:var(--bg);font-weight:600}.pill{font-size:12px;padding:1px 6px;border-radius:8px;border:1px solid var(--line)}
+nav.top{display:flex;align-items:center;gap:8px}.theme-ctl{margin-left:auto;display:flex;gap:4px;align-items:center}
+.error{border:1px solid var(--line);background:var(--del);padding:8px 12px;border-radius:6px}
+.theme-pick{display:block;padding:2px 0}input.ref{width:min(100%,640px);font:inherit;padding:4px 6px}
+.gh{display:flex;color:var(--muted);flex:none}.gh:hover,.gh:focus-visible{color:var(--fg)}
+.gh:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.gh svg{fill:currentColor;display:block}
+.gh .octo-arm{transform-origin:130px 106px}.gh:hover .octo-arm,.gh:focus-visible .octo-arm{animation:octocat-wave 560ms ease-in-out}
+@keyframes octocat-wave{0%,100%{transform:rotate(0deg)}20%,60%{transform:rotate(-25deg)}40%,80%{transform:rotate(10deg)}}
+@media (prefers-reduced-motion:reduce){.gh .octo-arm{animation:none!important}}
 """
 
+# The link to this repo, as fc-viewer's top bar has it; it takes the theme's text colours.
+REPO_LINK = """<a class="gh" href="https://github.com/dvystrcil/orca-config-cloud" target="_blank" rel="noopener noreferrer"
+   title="orca-config-cloud on GitHub" aria-label="orca-config-cloud source on GitHub">
+  <!-- the octocat from github-corners (MIT, Tim Holman), turned upright; its arm waves on hover -->
+  <svg viewBox="106 31 120 120" width="24" height="24" aria-hidden="true"><g transform="rotate(-45 166 91)">
+    <path class="octo-arm" d="M128 109c-15-9-9-19-9-19 3-7 2-11 2-11-1-7 3-2 3-2 4 5 2 11 2 11-3 10 5 15 9 16"/>
+    <path class="octo-body" d="M115 115s4 2 5 0l14-14c3-2 6-3 8-3-8-11-15-24 2-41 5-5 10-7 16-7 1-2 3-7 12-11 0 0 5 3 7 16 4 2 8 5 12 9s7 8 9 12c14 3 17 7 17 7-4 8-9 11-11 11 0 6-2 11-7 16-16 16-30 10-41 2 0 3-1 7-5 11l-12 11c-1 1 1 5 1 5z"/>
+  </g></svg>
+</a>"""
 
-def page(title: str, body: str) -> bytes:
+THEME_KEY = "orca-config-cloud.theme"
+
+
+def _vars(values: dict, ctype: str) -> str:
+    return "".join(f"{k}:{values[k]};" for k in themes.THEME_VARS) + f"color-scheme:{ctype}"
+
+
+def theme_css(imported) -> str:
+    """Built-in Light (the default), Dark, Auto (Dark when the system is dark), and one rule per
+    imported theme. Every value is a #rrggbb written by themes.py; every id matches ThemeStore.ID_RE."""
+    light, dark = themes.BUILTIN["light"], themes.BUILTIN["dark"]
+    rules = [f":root{{{_vars(light, 'light')}}}",
+             f'@media (prefers-color-scheme:dark){{:root:not([data-theme]),:root[data-theme="auto"]{{{_vars(dark, 'dark')}}}}}',
+             f':root[data-theme="dark"]{{{_vars(dark, 'dark')}}}']
+    for t in imported:
+        rules.append(f':root[data-theme="srv:{t["id"]}"]{{{_vars(t["vars"], t["type"])}}}')
+    return "\n".join(rules)
+
+
+def _theme_types(imported) -> str:
+    """{"srv:<id>": "dark"|"light"}; safe inside <script> as page() keeps only ids matching THEME_ID"""
+    return json.dumps({f"srv:{t['id']}": t["type"] for t in imported})
+
+
+# Runs in <head>, before the page paints: apply the pick kept in this browser.
+_HEAD_SCRIPT = ("(function(){var T=%s,c='auto';try{c=localStorage.getItem('" + THEME_KEY + "')||'auto'}catch(e){}"
+                "if(c!=='light'&&c!=='dark'&&!(c in T))c='auto';document.documentElement.dataset.theme=c})();")
+
+# The picker (select + light/dark toggle), "Use" buttons on /themes, and ?use=<id> after an import.
+_BODY_SCRIPT = ("(function(){var T=%s,r=document.documentElement,s=document.getElementById('theme-sel'),"
+                "b=document.getElementById('theme-toggle'),m=window.matchMedia&&matchMedia('(prefers-color-scheme:dark)');"
+                "function dark(){var c=r.dataset.theme;return c in T?T[c]==='dark':c==='dark'||(c==='auto'&&!!m&&m.matches)}"
+                "function set(c){try{localStorage.setItem('" + THEME_KEY + "',c)}catch(e){}r.dataset.theme=c;s.value=c;"
+                "b.textContent=dark()?'\\u2600':'\\u263e'}"
+                "var u=new URLSearchParams(location.search).get('use');set(u&&('srv:'+u) in T?'srv:'+u:r.dataset.theme);"
+                "s.addEventListener('change',function(){if(s.value==='manage'){s.value=r.dataset.theme;location.href='/themes';return}set(s.value)});"
+                "b.addEventListener('click',function(){set(dark()?'light':'dark')});"
+                "for(const x of document.querySelectorAll('[data-use]'))x.addEventListener('click',function(){set(x.dataset.use)});"
+                "if(m&&m.addEventListener)m.addEventListener('change',function(){set(r.dataset.theme)})})();")
+
+
+def _theme_ctl(imported) -> str:
+    opts = ['<option value="auto">Auto (system)</option>', '<option value="light">Light</option>',
+            '<option value="dark">Dark</option>']
+    if imported:
+        opts.append('<optgroup label="Imported">' + "".join(
+            f'<option value="srv:{escape(t["id"])}">{escape(t["name"])} ({t["type"]})</option>' for t in imported)
+            + "</optgroup>")
+    opts.append('<option value="manage">Import VS Code theme…</option>')
+    return ('<span class="theme-ctl"><select id="theme-sel" aria-label="Theme" title="Theme">' + "".join(opts)
+            + '</select><button type="button" id="theme-toggle" title="Light / dark" '
+              'aria-label="toggle light or dark theme">\u263e</button></span>')
+
+
+def page(title: str, body: str, imported=()) -> bytes:
+    """imported: ThemeStore.for_page(), the themes offered besides the built-ins. One whose id,
+    type or colours could not go into CSS as is gets left out."""
+    imported = [t for t in imported if themes.safe_for_page(t)]
+    types = _theme_types(imported)
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{escape(title)} · orca-config-cloud</title><style>{CSS}</style></head>
-<body><main><nav><a href="/">All presets</a></nav>{body}</main>
+<title>{escape(title)} · orca-config-cloud</title><style>{CSS}{theme_css(imported)}</style>
+<script>{_HEAD_SCRIPT % types}</script></head>
+<body><main><nav class="top"><a href="/">All presets</a>{_theme_ctl(imported)}{REPO_LINK}</nav>{body}</main>
 <script>for(const t of document.querySelectorAll('time[datetime]'))t.textContent=new Date(t.dateTime).toLocaleString();</script>
+<script>{_BODY_SCRIPT % types}</script>
 </body></html>""".encode("utf-8")
 
 
@@ -104,7 +180,7 @@ def _tab(href: str, label: str, selected: bool) -> str:
     return f'<a role="tab" href="{href}" aria-selected="{"true" if selected else "false"}">{label}</a>'
 
 
-def index_page(profiles: list, system, folder: str = "filament", ftype: str = "") -> bytes:
+def index_page(profiles: list, system, folder: str = "filament", ftype: str = "", imported=()) -> bytes:
     """One tab per preset type (?type=filament|process|machine), Filament by default. The Filament
     tab has a sub-tab per filament_type (&ftype=PETG), All by default."""
     folder = folder if folder in dict(INDEX_TABS) else "filament"
@@ -137,7 +213,7 @@ def index_page(profiles: list, system, folder: str = "filament", ftype: str = ""
             rows = [p for p in rows if types[p["id"]] == ftype]
     if not rows:
         parts.append(f'<p class="muted">No {escape(folder)} presets.</p>')
-        return page("Presets", "".join(parts))
+        return page("Presets", "".join(parts), imported)
     parts.append("<table><tr><th>Name</th><th>Inherits</th><th>Changed settings</th><th>Last change</th></tr>")
     for p in rows:
         changed = sum(1 for r in compute_overrides(p["content"], p["type"], system) if r["status"] != "same")
@@ -145,13 +221,13 @@ def index_page(profiles: list, system, folder: str = "filament", ftype: str = ""
                      f'<td>{escape(p["content"].get("inherits", ""))}</td><td>{changed}</td>'
                      f'<td>{when(p["updated_time"])}</td></tr>')
     parts.append("</table>")
-    return page("Presets", "".join(parts))
+    return page("Presets", "".join(parts), imported)
 
 
 TABS = ("overrides", "history")
 
 
-def preset_page(rec: dict, history: list, system, tab: str = "overrides") -> bytes:
+def preset_page(rec: dict, history: list, system, tab: str = "overrides", imported=()) -> bytes:
     pid = rec["id"]
     tab = tab if tab in TABS else "overrides"
     rows = compute_overrides(rec["content"], rec["type"], system)
@@ -165,7 +241,7 @@ def preset_page(rec: dict, history: list, system, tab: str = "overrides") -> byt
                      f'aria-selected="{"true" if name == tab else "false"}">{label}</a>')
     parts.append("</nav>")
     parts.append(_overrides_tab(rec, rows, system) if tab == "overrides" else _history_tab(pid, history))
-    return page(rec["name"], "".join(parts))
+    return page(rec["name"], "".join(parts), imported)
 
 
 def _overrides_tab(rec, rows, system) -> str:
@@ -215,7 +291,7 @@ def _history_tab(pid, history) -> str:
     return "".join(parts)
 
 
-def diff_page(a_label: str, a: dict, b_label: str, b: dict) -> bytes:
+def diff_page(a_label: str, a: dict, b_label: str, b: dict, imported=()) -> bytes:
     rows = diff_contents(a["content"], b["content"])
     parts = ["<h1>Compare</h1>",
              f"<p>A: <b>{escape(a['name'])}</b> <code>{escape(a_label)}</code><br>"
@@ -227,7 +303,55 @@ def diff_page(a_label: str, a: dict, b_label: str, b: dict) -> bytes:
         for key, old, new, kind in rows:
             parts.append(f'<tr class="{kind}"><td>{escape(key)}</td><td>{show(old)}</td><td>{show(new)}</td></tr>')
         parts.append("</table>")
-    return page("Compare", "".join(parts))
+    return page("Compare", "".join(parts), imported)
+
+
+def themes_page(stored: list, imported, error: str = "", used: str = "") -> bytes:
+    """/themes: import a VS Code colour theme by registry id, and the stored ones (use, delete)."""
+    parts = ["<h1>Themes</h1>"]
+    if error:
+        parts.append(f'<p class="error">Import failed: {escape(error)}</p>')
+    parts.append(
+        '<p>The theme menu at the top right offers <b>Auto</b> (follows the system), <b>Light</b>, <b>Dark</b> '
+        "and the themes imported here. The pick is kept in this browser only.</p>"
+        '<h2>Import a VS Code colour theme</h2><form method="post" action="/themes/import">'
+        '<p><input class="ref" name="ref" required spellcheck="false" placeholder="publisher.extension  or  '
+        'https://vscodethemes.com/e/publisher.extension/theme"> <button>Import</button></p>'
+        '<p class="muted">A vscodethemes.com, Marketplace or Open VSX link, or <code>publisher.extension</code>. '
+        "The server downloads the extension (Open VSX first, then the Marketplace), reads only its theme "
+        "colours, and keeps a copy in its state directory, so it works offline. Only colour values are used."
+        "</p></form>")
+    parts.append(f"<h2>Imported ({len(stored)})</h2>")
+    if not stored:
+        parts.append('<p class="muted">None yet.</p>')
+    else:
+        parts.append("<table><tr><th>Theme</th><th>Type</th><th>Extension</th><th></th></tr>")
+        for t in stored:
+            tid = escape(t["id"])
+            mark = ' <span class="pill">just imported</span>' if t["id"] == used else ""
+            parts.append(f'<tr><td>{escape(t["name"])}{mark}</td><td>{t["type"]}</td><td><code>{escape(t["extension"])}'
+                         f'</code></td><td><button type="button" data-use="srv:{tid}">Use</button> '
+                         f'<form method="post" action="/themes/delete" style="display:inline">'
+                         f'<input type="hidden" name="id" value="{tid}"><button>Delete</button></form></td></tr>')
+        parts.append("</table>")
+    return page("Themes", "".join(parts), imported)
+
+
+def choose_theme_page(r: dict, imported) -> bytes:
+    """the extension holds several themes: pick one (preselected when the URL named it)"""
+    n = len(r["choose"])
+    pre = r["preselect"]
+    note = (f'Preselected “{escape(r["choose"][pre]["label"])}” (matched the URL\'s theme by {escape(r["matched"])}).'
+            if pre is not None else "Pick one.")
+    parts = ["<h1>Pick a theme</h1>", f'<p>{escape(r["extension"])} has {n} themes. {note}</p>',
+             '<form method="post" action="/themes/import">',
+             f'<input type="hidden" name="ref" value="{escape(r["ref"])}">']
+    for t in r["choose"]:
+        checked = " checked" if t["index"] == pre else ""
+        parts.append(f'<label class="theme-pick"><input type="radio" name="theme" required value="{t["index"]}"{checked}>'
+                     f' {escape(t["label"])} <span class="muted">{escape(t["uiTheme"])}</span></label>')
+    parts.append('<p><button>Import</button> <a href="/themes">Cancel</a></p></form>')
+    return page("Pick a theme", "".join(parts), imported)
 
 
 def handoff_page() -> bytes:

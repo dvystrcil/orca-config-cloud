@@ -250,7 +250,7 @@ For a native (non-flatpak) install, copy `~/.config/OrcaSlicer` instead.
 - Not yet checked: a scheduled sync over SSH between two real machines over days of use.
 
 ### Tests
-`python3 -m unittest` runs **179 tests, all passing** (70 for the sync tool, 109 for the server in section 7, including its mirror push and `presets/` files). They cover `.info` parsing and
+`python3 -m unittest` runs **236 tests, all passing** (70 for the sync tool, the rest for the server in section 7, including its mirror push, `presets/` files and theme import). They cover `.info` parsing and
 rendering, scanning, conflict copies, the planner (every row of the table above, plus a
 "nothing is ever lost" property), the git store (round trip, history, deletes, race
 detection, portable `.info` only), the local writer (flock wait and timeout,
@@ -352,6 +352,62 @@ flowchart LR
 
   A revert writes the old version as a new commit with a new `updated_time`, so Orca pulls it
   like any other change.
+  - `/themes` imports VS Code colour themes (next section).
+  - Every page has the theme menu and an octocat link to this repo at the top right. The
+    octocat takes the theme's text colours.
+
+### Themes
+The menu at the top right of every page offers **Auto** (follows the system's light/dark
+setting), **Light**, **Dark** and the imported themes. ☾/☀ flips between light and dark. The
+pick is kept in the browser (`localStorage`), so each browser has its own. It works the way
+[fc-viewer](https://github.com/dvystrcil/fc-viewer)'s theme menu does, and the import code is
+ported from it.
+
+**Import VS Code theme…** opens `/themes`. Give it a registry id or link:
+
+- `<publisher>.<extension>`, e.g. `dracula-theme.theme-dracula`
+- a [vscodethemes.com](https://vscodethemes.com) link: `https://vscodethemes.com/e/<publisher>.<extension>/<theme-slug>`
+- a Marketplace link: `https://marketplace.visualstudio.com/items?itemName=<publisher>.<extension>`
+- an Open VSX link: `https://open-vsx.org/extension/<publisher>/<extension>`
+
+If the extension has several themes, a page lists them and you pick one (a vscodethemes.com
+link preselects its theme). The theme is stored as plain JSON in
+`<state-dir>/themes/<id>.json`, never in the git store, and works offline after that.
+`/themes` lists the stored themes, with **Use** and **Delete**. At most 50 are kept.
+
+The **server** downloads the extension (`orca_config_cloud/themeimport.py`), so it needs
+outbound HTTPS to the registries. It does not use a proxy. Safeguards:
+
+- **Fetch:** https only, to `open-vsx.org`, `openvsx.eclipsecontent.org`,
+  `marketplace.visualstudio.com` and `*.gallery.vsassets.io`. Every redirect is checked
+  against the same list. Up to 5 redirects, a 20 s socket timeout, 60 s for the whole download,
+  and 30 MB at most, counted while reading and again after gunzip.
+- **Unpack:** the `.vsix` is read as a zip in memory, never extracted to disk. Only
+  `extension/package.json`, the files `contributes.themes` lists and their `include` chain
+  are read (8 files deep at most, no loops). Paths that leave `extension/` are refused.
+  Each member is capped at 4 MB, whatever its zip header claims.
+- **Parse:** the JSON is parsed and nothing else. No code from the extension runs. Only
+  `colors` values that are `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` are kept.
+- **Render:** the server maps the colours onto the page's CSS variables
+  (`orca_config_cloud/themes.py`) and writes each one as a `#rrggbb` it computed itself. Names
+  are HTML-escaped. A theme file edited by hand can't put anything else into the page.
+- Import and delete are form posts with the same Basic auth and the same cross-site check
+  as Revert. The Content-Security-Policy is unchanged: the pick is applied by inline script
+  and inline CSS, which it already allowed, and nothing is fetched by the browser.
+
+| VS Code key | Used for |
+|---|---|
+| `editor.background` | the page background (`--bg`) |
+| `editor.foreground` (else `foreground`) | text (`--fg`) |
+| `descriptionForeground` | secondary text (`--muted`) |
+| `panel.border` | rules (`--line`) |
+| `textLink.foreground`, `button.background`, `editorLink.activeForeground`, `focusBorder` | links (`--accent`): the first with a contrast of 3:1 or more against the background |
+| `diffEditor.insertedTextBackground` / `removedTextBackground` (else the gutter colours) | added / removed rows (`--add`, `--del`) |
+| `editorGutter.modifiedBackground` | changed rows (`--chg`) |
+
+Translucent colours are flattened over the background. Any missing key falls back to the
+built-in Light or Dark, chosen by the theme's `type`. The tests map
+`tests/fixtures/themes/harbour-night.color-theme.jsonc` end to end.
 
 ### Why a separate store layout, and how `presets/` is kept up to date
 Orca syncs only the values that differ from the parent, each serialized as Orca's config
@@ -467,7 +523,7 @@ vX.Y.Z.
   |---|---|---|
   | `ORCA_CLOUD_LISTEN` | `0.0.0.0:8080` | address and port |
   | `ORCA_CLOUD_STORE` | `/data/store.git` | the git store (PVC); created, or seeded from the mirror |
-  | `ORCA_CLOUD_STATE_DIR` | `/data/state` | refresh tokens; also the token key, unless the next row is set |
+  | `ORCA_CLOUD_STATE_DIR` | `/data/state` | refresh tokens and imported web UI themes (`themes/`); also the token key, unless the next row is set |
   | `ORCA_CLOUD_JWT_SECRET_FILE` | unset | a mounted file with the token signing key, 64+ hex digits (`openssl rand -hex 32`); read, never written |
   | `ORCA_CLOUD_USERS` | `/etc/orca-config-cloud/users.json` | mount it (hashes from `hash-password`) |
   | `ORCA_CLOUD_PROFILES_DIR` | `/opt/orca-profiles` | baked in |
@@ -498,6 +554,8 @@ Security notes:
 - The web UI uses HTTP Basic auth with the same users, so serve it over HTTPS outside localhost.
   The client sets `tls_verify(true)`, so an HTTPS URL needs a certificate it trusts.
 - Cross-site form posts are refused.
+- Theme import makes the server fetch from the extension registries (section 7, Themes), so
+  it needs outbound HTTPS to them.
 - There is no rate limit on password attempts yet.
 
 ### Not yet done
@@ -520,3 +578,9 @@ It has no third-party Python dependencies: it uses the Python standard library a
 `git` command-line tool (GPL-2.0) as a separate program, which places no licence terms on
 this code. It contains no OrcaSlicer code. The OrcaSlicer source files and line numbers cited
 above (AGPL-3.0) were read to document the file formats and protocol, not copied.
+
+The theme import and colour mapping (`themeimport.py`, `themes.py`) are ported from
+[fc-viewer](https://github.com/dvystrcil/fc-viewer) (MIT, same author). The octocat at the top
+right of every web UI page (the link to this repo) is the one from
+[github-corners](https://github.com/tholman/github-corners) by Tim Holman, MIT, turned upright,
+with its wave on hover, as fc-viewer has it. It's inlined in `orca_config_cloud/web.py`.

@@ -170,7 +170,8 @@ def _serve(args) -> int:
 
     signal.signal(signal.SIGTERM, _stop)
     try:
-        serve(host or "127.0.0.1", int(port), store, auth, system=store.system)
+        serve(host or "127.0.0.1", int(port), store, auth, system=store.system,
+              themes_dir=args.state_dir / "themes")
     except KeyboardInterrupt:
         logging.getLogger("orca_config_cloud.server").info("stopping")
     finally:
