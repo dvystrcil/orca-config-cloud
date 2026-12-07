@@ -61,6 +61,12 @@ def _parser() -> argparse.ArgumentParser:
     sv.add_argument("--profiles-dir", type=Path,
                     help="OrcaSlicer's system profiles dir, for the overrides view "
                          "(flatpak: /var/lib/flatpak/app/com.orcaslicer.OrcaSlicer/current/active/files/share/OrcaSlicer/profiles)")
+    sv.add_argument("--mirror", metavar="URL",
+                    help="git remote to push the store's main to after each change (e.g. the NAS bare repo). "
+                         "An empty --store is seeded from it once at startup. Never force-pushed.")
+    sv.add_argument("--mirror-ssh-key", type=Path, metavar="FILE", help="SSH private key for an ssh:// --mirror")
+    sv.add_argument("--mirror-known-hosts", type=Path, metavar="FILE",
+                    help="known_hosts for an ssh:// --mirror (host keys are checked strictly)")
     hp = sub.add_parser("hash-password", help="print a password hash for the users file")
     hp.add_argument("--stdin", action="store_true", help="read the password from stdin instead of a prompt")
     return ap
@@ -91,15 +97,43 @@ def load_or_create_secret(path) -> bytes:
     return key
 
 
-def _serve(args) -> int:
-    from .auth import Auth
+def open_store(args):
+    """The server's store, seeded from --mirror if it is empty, and its mirror pusher
+    (started; None without --mirror)."""
     from .cloudstore import ProfileStore
+    from .mirror import Mirror
+
+    if not args.mirror:
+        return ProfileStore(args.store), None
+    mirror = Mirror(args.store, args.mirror, ssh_key=args.mirror_ssh_key, known_hosts=args.mirror_known_hosts)
+    mirror.seed()
+    store = ProfileStore(args.store, on_commit=mirror.notify)
+    mirror.start()
+    return store, mirror
+
+
+def _serve(args) -> int:
+    import logging
+
+    from .auth import Auth
+    from .mirror import MirrorError
     from .server import serve
 
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(name)s %(message)s")
     host, _, port = args.listen.rpartition(":")
     auth = Auth(load_users(args.users), load_or_create_secret(args.state_dir / "jwt-secret"),
                 args.state_dir / "auth-state.json")
-    serve(host or "127.0.0.1", int(port), ProfileStore(args.store), auth, args.profiles_dir)
+    try:
+        store, mirror = open_store(args)
+    except MirrorError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    try:
+        serve(host or "127.0.0.1", int(port), store, auth, args.profiles_dir)
+    finally:
+        if mirror is not None:
+            mirror.flush(30)
+            mirror.stop()
     return 0
 
 
