@@ -5,7 +5,7 @@ import json
 import stat
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -46,6 +46,49 @@ class ServerCliTest(unittest.TestCase):
         self.assertGreaterEqual(len(first), 32)
         self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o600)
         self.assertEqual(cli.load_or_create_secret(f), first)
+
+    def test_jwt_secret_file_is_read_and_never_written(self):
+        f = self.tmp / "jwt-secret"
+        f.write_text("ab" * 32 + "\n")
+        args = cli._parser().parse_args(["serve", "--store", "s", "--users", "u", "--state-dir", str(self.tmp / "st"),
+                                         "--jwt-secret-file", str(f)])
+        self.assertEqual(cli.jwt_secret(args), bytes.fromhex("ab" * 32))
+        self.assertFalse((self.tmp / "st" / "jwt-secret").exists())
+
+    def test_a_missing_or_short_jwt_secret_file_is_an_error(self):
+        args = cli._parser().parse_args(["serve", "--store", "s", "--users", "u",
+                                         "--jwt-secret-file", str(self.tmp / "nope")])
+        with self.assertRaises(SystemExit):
+            cli.jwt_secret(args)
+        (self.tmp / "short").write_text("abcd\n")
+        args.jwt_secret_file = self.tmp / "short"
+        with self.assertRaises(SystemExit):
+            cli.jwt_secret(args)
+
+    def test_without_a_jwt_secret_file_one_is_made_in_the_state_dir(self):
+        args = cli._parser().parse_args(["serve", "--store", "s", "--users", "u", "--state-dir", str(self.tmp / "st")])
+        got = cli.jwt_secret(args)
+        self.assertEqual(got, bytes.fromhex((self.tmp / "st" / "jwt-secret").read_text().strip()))
+
+    def test_serve_settings_can_come_from_the_environment(self):
+        env = {"ORCA_CLOUD_LISTEN": "0.0.0.0:9000", "ORCA_CLOUD_STORE": "/data/store.git",
+               "ORCA_CLOUD_USERS": "/etc/occ/users.json", "ORCA_CLOUD_STATE_DIR": "/data/state",
+               "ORCA_CLOUD_PROFILES_DIR": "/opt/profiles", "ORCA_CLOUD_MIRROR": "ssh://git@nas/x.git",
+               "ORCA_CLOUD_MIRROR_SSH_KEY": "/k/id", "ORCA_CLOUD_MIRROR_KNOWN_HOSTS": "/k/kh",
+               "ORCA_CLOUD_JWT_SECRET_FILE": "/s/jwt"}
+        with mock.patch.dict("os.environ", env):
+            a = cli._parser().parse_args(["serve"])
+        self.assertEqual((a.listen, str(a.store), str(a.users), str(a.state_dir), str(a.profiles_dir), a.mirror,
+                          str(a.mirror_ssh_key), str(a.mirror_known_hosts), str(a.jwt_secret_file)),
+                         tuple(env.values()))
+        with mock.patch.dict("os.environ", env):
+            a = cli._parser().parse_args(["serve", "--listen", "127.0.0.1:1"])
+        self.assertEqual(a.listen, "127.0.0.1:1")  # a flag wins over the environment
+
+    def test_serve_without_store_or_users_anywhere_is_an_error(self):
+        with mock.patch.dict("os.environ", {}, clear=True), self.assertRaises(SystemExit), \
+                redirect_stderr(io.StringIO()):
+            cli.main(["serve"])
 
 
 if __name__ == "__main__":

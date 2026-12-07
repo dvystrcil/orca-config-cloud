@@ -250,7 +250,7 @@ For a native (non-flatpak) install, copy `~/.config/OrcaSlicer` instead.
 - Not yet checked: a scheduled sync over SSH between two real machines over days of use.
 
 ### Tests
-`python3 -m unittest` runs **174 tests, all passing** (70 for the sync tool, 104 for the server in section 7, including its mirror push and `presets/` files). They cover `.info` parsing and
+`python3 -m unittest` runs **179 tests, all passing** (70 for the sync tool, 109 for the server in section 7, including its mirror push and `presets/` files). They cover `.info` parsing and
 rendering, scanning, conflict copies, the planner (every row of the table above, plus a
 "nothing is ever lost" property), the git store (round trip, history, deletes, race
 detection, portable `.info` only), the local writer (flock wait and timeout,
@@ -445,6 +445,54 @@ With `--mirror URL`, every store commit (a push, delete or revert) is pushed to 
 - SSH: `--mirror-ssh-key` and `--mirror-known-hosts` make git run
   `ssh -o BatchMode=yes -i KEY -o IdentitiesOnly=yes -o UserKnownHostsFile=FILE -o StrictHostKeyChecking=yes`.
   Without them, git uses `GIT_SSH_COMMAND` or ssh's own defaults.
+
+### Container image
+
+`Dockerfile` builds a small non-root image (python:3.15-alpine, git, OpenSSH client; about
+95 MB). It is meant for a Kubernetes Deployment; the deploy repo builds it from a release tag
+vX.Y.Z.
+- **OrcaSlicer's system profiles are baked in.** The first stage fetches `resources/profiles`
+  at `ORCA_TAG` (v2.5.3) from github.com/OrcaSlicer/OrcaSlicer (formerly SoftFever). The
+  fetch is a blobless sparse clone. The build fails unless the tag is still the pinned
+  `ORCA_SHA` (`40c05129f5...`). Only the JSON files are kept, under `/opt/orca-profiles`.
+  When the owner's Orca moves to a new version, bump both build args and regenerate
+  `option_types.json` (above).
+- **uid/gid 10001**, with a passwd entry: ssh will not run for a uid it can't look up.
+- **Read-only root filesystem.** Everything is written under `/data` (a volume) and `/tmp`
+  (`HOME`; mount an emptyDir).
+- **Settings** are `ORCA_CLOUD_*` environment variables, one per `serve` flag (`serve --help`).
+  A flag wins over its variable. The image sets these:
+
+  | Variable | Image default | What it is |
+  |---|---|---|
+  | `ORCA_CLOUD_LISTEN` | `0.0.0.0:8080` | address and port |
+  | `ORCA_CLOUD_STORE` | `/data/store.git` | the git store (PVC); created, or seeded from the mirror |
+  | `ORCA_CLOUD_STATE_DIR` | `/data/state` | refresh tokens; also the token key, unless the next row is set |
+  | `ORCA_CLOUD_JWT_SECRET_FILE` | unset | a mounted file with the token signing key, 64+ hex digits (`openssl rand -hex 32`); read, never written |
+  | `ORCA_CLOUD_USERS` | `/etc/orca-config-cloud/users.json` | mount it (hashes from `hash-password`) |
+  | `ORCA_CLOUD_PROFILES_DIR` | `/opt/orca-profiles` | baked in |
+  | `ORCA_CLOUD_MIRROR` | unset | e.g. `ssh://git@nas/srv/git/orca-presets.git` |
+  | `ORCA_CLOUD_MIRROR_SSH_KEY` | unset | mounted private key |
+  | `ORCA_CLOUD_MIRROR_KNOWN_HOSTS` | unset | mounted known_hosts with the NAS host key |
+
+  Mount the key from a Secret with `defaultMode: 0440` and `fsGroup: 10001`. The files are then
+  owned by root and readable by group 10001. ssh accepts that. It refuses a key that the
+  running uid owns, if group or others can read it.
+- **SIGTERM** stops the server cleanly. It waits up to 30 s for a pending mirror push, so
+  `docker stop` and pod termination exit 0.
+- `HEALTHCHECK` and probes: `GET /api/v1/health` gives `{"status": "ok"}` with no auth.
+
+Check a built image the way a pod runs it: read-only root, no capabilities, a volume, and mounted
+secrets. Docker is the only requirement.
+
+    docker build -t orca-config-cloud:smoke .
+    contrib/docker-smoke.sh orca-config-cloud:smoke     # prints SMOKE-OK last
+
+The script checks uid 10001, health, a PKCE login and a push through the API. Then it checks
+that the push wrote `profiles/` and an Orca-form `presets/` file, resolved against the baked-in
+profiles. It also checks that the commit reached a mirror, that ssh can run, and that the
+container exits 0 on `docker stop`. This repo's CI runner has no Docker (`test.yml`). The deploy
+repo's build job runs this script before it pushes an image, as fc-viewer-deploy does.
 
 Security notes:
 - The web UI uses HTTP Basic auth with the same users, so serve it over HTTPS outside localhost.
