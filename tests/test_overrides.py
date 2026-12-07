@@ -52,6 +52,30 @@ class ValuesEqualTest(unittest.TestCase):
         self.assertTrue(values_equal(["210"], ["210"]))
 
 
+class PerExtruderTest(unittest.TestCase):
+    """Orca stretches a parent's single value to the child's extruder count
+    (extend_parent_extruders_to_child in PresetBundle), so "x,x,x" equals ["x"]."""
+
+    def test_repeated_parent_value_is_the_same(self):
+        self.assertTrue(values_equal("nil,nil,nil,nil,nil,nil", ["nil"]))
+        self.assertTrue(values_equal("40,40,40", ["40"]))
+        self.assertTrue(values_equal('"PLA";"PLA"', ["PLA"]))
+        self.assertTrue(values_equal(["nil", "nil"], ["nil"]))
+
+    def test_a_different_value_on_any_extruder_is_a_change(self):
+        self.assertFalse(values_equal("40,40,40,40,40,40", ["100"]))
+        self.assertFalse(values_equal("40,40,41", ["40"]))
+        self.assertFalse(values_equal("0.9467,0.9467", ["1"]))
+        self.assertFalse(values_equal(["40", "41"], ["40"]))
+
+    def test_a_multi_value_parent_is_compared_element_by_element(self):
+        self.assertTrue(values_equal("10,18", ["10", "18"]))
+        self.assertFalse(values_equal("47,47,47", ["10", "18", "21"]))
+
+    def test_a_plain_string_with_commas_is_not_split(self):
+        self.assertFalse(values_equal("a,a", "a"))
+
+
 class OverridesTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

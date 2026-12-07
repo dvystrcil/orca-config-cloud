@@ -38,15 +38,44 @@ def _escape_cstyle(s: str) -> str:
     return s.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace('"', '\\"')
 
 
+def _split_serialized(text: str):
+    """The elements of a serialized vector: '"a";"b"' (strings, C-style escapes) or '1,2'."""
+    if not text.startswith('"'):
+        return text.split(",")
+    out, cur, i, inside = [], [], 0, False
+    unescape = {"n": "\n", "r": "\r", "\\": "\\", '"': '"'}
+    while i < len(text):
+        c = text[i]
+        if inside and c == "\\" and i + 1 < len(text):
+            cur.append(unescape.get(text[i + 1], text[i + 1]))
+            i += 2
+            continue
+        if c == '"':
+            inside = not inside
+            if not inside:
+                out.append("".join(cur))
+                cur = []
+        elif inside:
+            cur.append(c)
+        elif c != ";" or (i + 1 < len(text) and text[i + 1] != '"'):
+            return [text]  # not Orca's '"a";"b"' form: compare it whole
+        i += 1
+    return out if not inside else [text]
+
+
 def values_equal(a, b) -> bool:
     """Is a user value (serialized string, or a JSON list from a file) the same setting as a
-    system profile value (JSON list or string)?"""
-    if isinstance(a, list) or not isinstance(b, list):
+    system profile value (JSON list or string)?
+
+    Orca stretches a parent's single value to the child's extruder count
+    (extend_parent_extruders_to_child), so "x,x,x" against ["x"] is no change."""
+    if not isinstance(b, list):
         return a == b or str(a) == str(b)
-    candidates = {",".join(map(str, b)), ";".join(f'"{_escape_cstyle(str(x))}"' for x in b)}
-    if len(b) == 1:
-        candidates.add(str(b[0]))
-    return a in candidates
+    elems = [str(x) for x in a] if isinstance(a, list) else _split_serialized(str(a))
+    parent = [str(x) for x in b]
+    if len(elems) == len(parent):
+        return elems == parent
+    return len(parent) == 1 and len(elems) > 1 and all(e == parent[0] for e in elems)
 
 
 class SystemProfiles:
