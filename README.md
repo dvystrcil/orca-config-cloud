@@ -250,7 +250,7 @@ For a native (non-flatpak) install, copy `~/.config/OrcaSlicer` instead.
 - Not yet checked: a scheduled sync over SSH between two real machines over days of use.
 
 ### Tests
-`python3 -m unittest` runs **70 tests, all passing**. They cover `.info` parsing and
+`python3 -m unittest` runs **129 tests, all passing** (70 for the sync tool, 59 for the server in section 7). They cover `.info` parsing and
 rendering, scanning, conflict copies, the planner (every row of the table above, plus a
 "nothing is ever lost" property), the git store (round trip, history, deletes, race
 detection, portable `.info` only), the local writer (flock wait and timeout,
@@ -262,6 +262,9 @@ Orca-is-open deferral and a switch that must delete nothing), and the CLI (inclu
 the live dir, tested under a fake `$HOME`). Each of the main safety rules was checked by mutating it out; all 8 mutants
 were caught. The
 running-Orca check and the store-URL rules were checked the same way: 10 mutants, all caught.
+The server's rules were mutated too: 21 mutants. 7 survived at first, and each of those now has a test that
+catches it. They were: dropping `updated_time` from stored content, the JWT signature check, the refresh grace
+cut-off, the vendor-scoped parent lookup, string-vector serialization, HTML escaping and the cross-site check.
 
 ## 4. Running it for real (a sketch)
 
@@ -310,22 +313,94 @@ Syncthing conflict files in `user/` are listed by `status`, never synced.
 1. Should conflict copies be named by the *detecting* device (current behaviour, so
    `"(conflict desktop …)"` holds the other machine's version), or by the machine whose edit
    lost? The latter needs a device id in the store.
-2. Is option A (Orca's own sync UI, pointed at your server through `orca_api_url` and the
-   related keys) worth building? If so, the phase 2 server can reuse this store as its backend.
+2. ~~Is option A worth building?~~ Yes: the owner chose it on 2026-12-06. See section 7.
 
-## 7. Phase 2 sketch: an OrcaCloud-compatible server (option A), not built
+## 7. Phase 2: the server for Orca's own sync, with a web UI (option A)
 
-Set in `OrcaSlicer.conf` → `app`: `orca_api_url`, `orca_auth_url`, `orca_cloud_url`
-(and `orca_pub_key` if the server checks `apikey`). Implement:
-`/api/v1/health`, `/api/v1/sync/{pull,push,force-push,delete}` with cursor, OCC on
-`updated_time` and 409 codes -1/-2/-3 exactly as in section 1. Also implement
-`/api/v1/subscriptions` → `{"data":[]}`, stub the plugins and printers endpoints, add
-`/auth/v1/token` (pkce + refresh_token, GoTrue-shaped session JSON:
-`access_token` JWT with `exp`, `refresh_token`, `user.id`, `user.user_metadata.username`)
-and `/auth/v1/logout`, and a `/orcaslicer-login` page that calls
-`window.wx.postMessage('{"command":"get_login_cmd"}')`, authenticates the user, and posts
-`{"command":"user_login","data":{"code":…,"state":…}}`. Back it with `store.py`, which
-gives it history. HTTPS is required in practice: the client sets `tls_verify(true)`.
+`python3 -m orca_config_cloud serve` is a server that OrcaSlicer's built-in sync (section 1)
+talks to as if it were OrcaCloud. It also serves a web UI that shows two things Orca can't:
+**the history of every preset**, and **only the settings a preset changes from its system parent**.
+Tracked in https://github.com/dvystrcil/orca-config-cloud/issues/5.
+
+```mermaid
+flowchart LR
+  O[OrcaSlicer 2.5.3<br/>stealth mode off] -- "login, sync push/pull/delete<br/>(orca_*_url in OrcaSlicer.conf)" --> S[orca-config-cloud serve]
+  B[Browser] -- "history, diff, revert,<br/>overrides (Basic auth)" --> S
+  S --> G[(git store<br/>profiles/type/name.json<br/>one commit per change)]
+  P[resources/profiles<br/>from the OrcaSlicer tag] -. "parent values" .-> S
+```
+
+### What it implements
+- The sync protocol in section 1: `pull` with a cursor, `push` and `force-push` with
+  optimistic concurrency on `updated_time` and the 409 codes -1/-2/-3, and `delete`. Every
+  write is one git commit. The timestamps come from one store-wide clock that never repeats,
+  so two writes in the same second can't hide behind a cursor.
+- Login as GoTrue does it. `/orcaslicer-login` gets the PKCE challenge from the app, checks the
+  username and password, and hands the app a one-time code. The app exchanges the code for a
+  session at `/auth/v1/token?grant_type=pkce`. Access tokens are HS256 JWTs that last 1 hour.
+  Refresh tokens rotate, and for 60 s a spent one returns the same successor, because two Orca
+  instances can race to refresh. They are kept in a state file outside git. The password never
+  reaches the app.
+- Empty answers for the parts of OrcaCloud it does not offer: bundle subscriptions, plugins
+  and cloud printers.
+- The web UI:
+  - `/` lists presets by type, with how many settings each one changes.
+  - `/preset?id=` shows a preset's overrides and its history, with a diff of any two versions
+    and a "Revert to this" button.
+  - `/diff` compares two presets.
+
+  A revert writes the old version as a new commit with a new `updated_time`, so Orca pulls it
+  like any other change.
+
+### Why a separate store layout
+Orca syncs only the values that differ from the parent, each serialized as Orca's config
+string (`"210,215"`, not `["210", "215"]`). The server stores them exactly as sent, as
+`profiles/<filament|process|machine>/<name>.json` with the id and the times, so what it hands
+back is byte-for-byte what it got. The `presets/` tree written by the sync tool (section 2)
+holds whole files in Orca's on-disk form, and the two would not diff cleanly. One repository
+can hold both trees.
+
+### The overrides view needs JSON system profiles
+The flatpak ships each vendor's system presets as a binary `<Vendor>.opc` cache, which this does
+not read. Point `--profiles-dir` at `resources/profiles` from the OrcaSlicer source tag you run,
+for example:
+
+    git -C OrcaSlicer archive v2.5.3 resources/profiles | tar -x -C /srv/orca-v2.5.3
+
+The server refuses a directory with no JSON presets in it rather than show every parent as
+missing. Parents are found inside the vendor first (each vendor has its own
+`fdm_filament_common`), then anywhere. Old names are followed through `renamed_from`. A
+parent that is not found is shown as such. Orca 2.5.3 refuses to load a user preset whose
+parent is gone (`Preset.cpp`: "can not find parent"), so that message matters.
+On the owner's 68 presets, 38 inherit `Elegoo Generic PLA` or `Elegoo Generic PETG`. Upstream
+removed those (commit `5c29ec73ee`) and left no alias.
+
+### Running it
+
+    python3 -m orca_config_cloud hash-password            # prompts; prints a pbkdf2 hash
+    cat > users.json <<'JSON'
+    {"users": [{"username": "me", "password_hash": "<the hash>", "display_name": "Me"}]}
+    JSON
+    python3 -m orca_config_cloud serve --listen 127.0.0.1:8080 --store /srv/orca/store.git \
+        --users users.json --profiles-dir /srv/orca-v2.5.3/resources/profiles
+
+Then, with OrcaSlicer closed, set these in `OrcaSlicer.conf` → `"app"`. Use the same base URL
+for all three: `orca_api_url`, `orca_auth_url` and `orca_cloud_url`. Also set
+`"stealth_mode": false` and `"sync_user_preset": true`. Start Orca and log in.
+
+Security notes:
+- The web UI uses HTTP Basic auth with the same users, so serve it over HTTPS outside localhost.
+  The client sets `tls_verify(true)`, so an HTTPS URL needs a certificate it trusts.
+- Cross-site form posts are refused.
+- There is no rate limit on password attempts yet.
+
+### Not yet done
+- AC5 in the issue: a real OrcaSlicer 2.5.3 logging in and syncing against it. The protocol
+  was read from source and is covered by tests, but no real Orca client has used it yet.
+- Deployment: a container and an HTTPS hostname.
+- Moving over from the timer-based sync. After login Orca moves presets from
+  `user/default` to `user/<user_id>`, so stop the timer first: one writer per store.
+- Bundles (sharing a set of presets) and a link to Moonraker print history.
 
 ## Licence
 

@@ -1,9 +1,12 @@
-"""Command line: python3 -m orca_config_cloud {status,sync,log} ..."""
+"""Command line: python3 -m orca_config_cloud {status,sync,log,serve,hash-password} ..."""
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
+import os
+import secrets
 import socket
 import sys
 from pathlib import Path
@@ -47,7 +50,68 @@ def _parser() -> argparse.ArgumentParser:
                          "shares history with the old store, records it, then syncs")
     lg = sub.add_parser("log", parents=[common], help="history of one preset, e.g. 'filament/My PLA'")
     lg.add_argument("key")
+
+    sv = sub.add_parser("serve", help="run the OrcaCloud-compatible server and web UI")
+    sv.add_argument("--listen", default="127.0.0.1:8080", help="host:port (default 127.0.0.1:8080)")
+    sv.add_argument("--store", type=Path, required=True, help="the server's git store (bare repo; created if missing)")
+    sv.add_argument("--users", type=Path, required=True,
+                    help='JSON file: {"users": [{"username", "password_hash", "display_name"}]}')
+    sv.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR / "server",
+                    help="token secret and refresh tokens (not in git)")
+    sv.add_argument("--profiles-dir", type=Path,
+                    help="OrcaSlicer's system profiles dir, for the overrides view "
+                         "(flatpak: /var/lib/flatpak/app/com.orcaslicer.OrcaSlicer/current/active/files/share/OrcaSlicer/profiles)")
+    hp = sub.add_parser("hash-password", help="print a password hash for the users file")
+    hp.add_argument("--stdin", action="store_true", help="read the password from stdin instead of a prompt")
     return ap
+
+
+def load_users(path):
+    from .auth import User
+
+    data = json.loads(Path(path).read_text())
+    users = [User(u["username"], u["password_hash"], u.get("display_name", "")) for u in data.get("users", [])]
+    if not users:
+        raise SystemExit(f"{path}: no users")
+    return users
+
+
+def load_or_create_secret(path) -> bytes:
+    """The key that signs access tokens. Made once, kept private, reused after restarts."""
+    path = Path(path)
+    try:
+        return bytes.fromhex(path.read_text().strip())
+    except FileNotFoundError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    key = secrets.token_bytes(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(key.hex() + "\n")
+    return key
+
+
+def _serve(args) -> int:
+    from .auth import Auth
+    from .cloudstore import ProfileStore
+    from .server import serve
+
+    host, _, port = args.listen.rpartition(":")
+    auth = Auth(load_users(args.users), load_or_create_secret(args.state_dir / "jwt-secret"),
+                args.state_dir / "auth-state.json")
+    serve(host or "127.0.0.1", int(port), ProfileStore(args.store), auth, args.profiles_dir)
+    return 0
+
+
+def _hash_password(args) -> int:
+    from .auth import hash_password
+
+    pw = sys.stdin.readline().rstrip("\n") if args.stdin else getpass.getpass("Password: ")
+    if not pw:
+        print("empty password", file=sys.stderr)
+        return 2
+    print(hash_password(pw))
+    return 0
 
 
 def _print_report(r, user_dir):
@@ -79,6 +143,10 @@ def _print_report(r, user_dir):
 
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
+    if args.cmd == "serve":
+        return _serve(args)
+    if args.cmd == "hash-password":
+        return _hash_password(args)
     if args.target_is_copy and is_live_orca_dir(args.orca_dir):
         print(f"refusing: {args.orca_dir} is a live OrcaSlicer dir, not a copy", file=sys.stderr)
         return 2

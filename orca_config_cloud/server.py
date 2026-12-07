@@ -1,0 +1,255 @@
+"""An OrcaCloud-compatible server for OrcaSlicer's own preset sync, plus a web UI.
+
+Point OrcaSlicer at it in OrcaSlicer.conf ("app" section): orca_api_url, orca_auth_url and
+orca_cloud_url all set to this server's base URL. One server answers all three.
+
+API (OrcaSlicer v2.5.3 client): /api/v1/health, /api/v1/sync/{pull,push,force-push,delete},
+/auth/v1/{token,logout}, /orcaslicer-login; /api/v1/subscriptions, /api/v1/plugins/*,
+/api/v1/printers answer an empty list. Web UI (HTTP Basic auth, same users): /, /preset,
+/diff, /revert, /ui/api/history.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import sys
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+from . import web
+from .auth import AuthError
+from .cloudstore import BadRequest, is_uuid
+from .login_page import LOGIN_HTML
+from .overrides import SystemProfiles
+
+MAX_BODY = 2 * 1024 * 1024  # the client refuses anything over 1 MB itself
+log = logging.getLogger("orca_config_cloud.server")
+
+EMPTY_LIST_PATHS = ("/api/v1/subscriptions", "/api/v1/plugins/subscriptions", "/api/v1/plugins/mine",
+                    "/api/v1/plugins", "/api/v1/printers")
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, addr, store, auth, system=None):
+        super().__init__(addr, Handler)
+        self.store, self.auth, self.system = store, auth, system
+
+
+def make_server(addr, store, auth, profiles_dir=None) -> Server:
+    system = SystemProfiles(profiles_dir, require=True) if profiles_dir else None
+    return Server(addr, store, auth, system)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: Server
+    protocol_version = "HTTP/1.1"
+    server_version = "orca-config-cloud"
+
+    def log_message(self, fmt, *args):
+        # Never log query strings: they can hold ids, never tokens, but keep logs plain.
+        log.info("%s %s %s", self.command, urlsplit(self.path).path, args[1] if len(args) > 1 else "")
+
+    # -- responses --------------------------------------------------------------------------
+    def _send(self, status, body: bytes = b"", ctype="application/json", headers=None):
+        self.send_response(status)
+        if body or status not in (204, 304):
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if body and self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, status, obj):
+        self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def _html(self, body: bytes, status=200):
+        self._send(status, body, "text/html; charset=utf-8",
+                   {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+                    "script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'",
+                    "X-Frame-Options": "DENY"})
+
+    def _error(self, status, code, message):
+        self._json(status, {"error_code": code, "msg": message, "status": "failed"})
+
+    def _body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            raise BadRequest("body too large")
+        return self.rfile.read(length) if length else b""
+
+    def _json_body(self):
+        raw = self._body()
+        try:
+            return json.loads(raw) if raw else {}
+        except ValueError:
+            raise BadRequest("body is not JSON")
+
+    # -- auth helpers -----------------------------------------------------------------------
+    def _bearer_user(self):
+        h = self.headers.get("Authorization", "")
+        return self.server.auth.verify_access(h[7:]) if h.startswith("Bearer ") else None
+
+    def _basic_user(self):
+        h = self.headers.get("Authorization", "")
+        if not h.startswith("Basic "):
+            return None
+        try:
+            user, _, password = base64.b64decode(h[6:]).decode().partition(":")
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return self.server.auth.check_password(user, password)
+
+    def _need_basic(self):
+        self._send(401, b"Sign in required", "text/plain",
+                   {"WWW-Authenticate": 'Basic realm="orca-config-cloud", charset="UTF-8"'})
+
+    def _same_origin(self) -> bool:
+        """Refuse cross-site form posts (Basic credentials are sent by the browser anyway)."""
+        origin = self.headers.get("Origin")
+        if not origin or origin == "null":
+            return origin is None
+        return urlsplit(origin).netloc == self.headers.get("Host")
+
+    # -- dispatch ---------------------------------------------------------------------------
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_HEAD(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+    def _dispatch(self, method):
+        url = urlsplit(self.path)
+        path, query = url.path, {k: v[-1] for k, v in parse_qs(url.query).items()}
+        try:
+            if path.startswith("/api/") or path.startswith("/auth/"):
+                self._api(method, path, query)
+            elif path == "/orcaslicer-login" and method == "GET":
+                self._send(200, LOGIN_HTML.encode(), "text/html; charset=utf-8")
+            else:
+                self._ui(method, path, query)
+        except BadRequest as e:
+            self._error(400, "bad_request", str(e))
+        except Exception:  # noqa: BLE001 - one bad request must not kill the thread pool
+            log.exception("request failed: %s %s", method, path)
+            self._error(500, "internal", "internal error")
+
+    # -- API --------------------------------------------------------------------------------
+    def _api(self, method, path, query):
+        store, auth = self.server.store, self.server.auth
+        if path == "/api/v1/health":
+            return self._json(200, {"status": "ok"})
+
+        if path == "/auth/v1/authorize" and method == "POST":
+            b = self._json_body()
+            try:
+                code = auth.authorize(b.get("username"), b.get("password"), b.get("code_challenge"),
+                                      b.get("code_challenge_method", "S256"))
+            except AuthError as e:
+                return self._error(401 if e.code == "invalid_credentials" else 400, e.code, e.message)
+            return self._json(200, {"code": code})
+
+        if path == "/auth/v1/token" and method == "POST":
+            b = self._json_body()
+            grant = query.get("grant_type")
+            if grant == "pkce":
+                try:
+                    return self._json(200, auth.exchange(b.get("auth_code"), b.get("code_verifier")))
+                except AuthError as e:
+                    return self._error(400, e.code, e.message)
+            if grant == "refresh_token":
+                session = auth.refresh(b.get("refresh_token"))
+                if session is None:
+                    return self._error(400, "refresh_token_not_found", "Invalid Refresh Token")
+                return self._json(200, session)
+            return self._error(400, "unsupported_grant_type", "unsupported grant_type")
+
+        user = self._bearer_user()
+        if user is None:
+            return self._error(401, "unauthorized", "missing or invalid token")
+
+        if path == "/auth/v1/logout" and method == "POST":
+            self._body()
+            auth.logout(user)
+            return self._send(204)
+        if path == "/api/v1/sync/pull" and method == "GET":
+            cursor = query.get("cursor")
+            if cursor is not None and not cursor.isdigit():
+                raise BadRequest("cursor must be a number")
+            return self._json(200, store.pull(cursor))
+        if path in ("/api/v1/sync/push", "/api/v1/sync/force-push") and method == "POST":
+            b = self._json_body()
+            status, body = store.push(b.get("id"), b.get("name"), b.get("content"),
+                                      b.get("original_updated_time"), force=path.endswith("force-push"))
+            return self._json(status, body)
+        if path == "/api/v1/sync/delete" and method == "DELETE":
+            pid = query.get("id")
+            if query.get("resource") != "profiles" or not is_uuid(pid):
+                raise BadRequest("resource=profiles and a UUID id are required")
+            status = store.delete(pid)
+            return self._json(200, {"status": "ok"}) if status == 200 else self._send(204)
+        if method == "GET" and any(path == p or path.startswith(p + "/") for p in EMPTY_LIST_PATHS):
+            return self._json(200, {"data": [], "total": 0})
+        if method == "DELETE" and path.startswith("/api/v1/plugins/subscriptions"):
+            return self._json(200, {"data": []})
+        return self._error(404, "not_found", "not implemented by orca-config-cloud")
+
+    # -- web UI -----------------------------------------------------------------------------
+    def _ui(self, method, path, query):
+        if self._basic_user() is None:
+            return self._need_basic()
+        store, system = self.server.store, self.server.system
+
+        if method == "GET" and path == "/":
+            return self._html(web.index_page(store.profiles(), system))
+        if method == "GET" and path == "/preset":
+            rec = store.get(query.get("id", ""))
+            if rec is None:
+                return self._html(web.page("Not found", "<h1>No such preset</h1>"), 404)
+            return self._html(web.preset_page(rec, store.history(rec["id"]), system))
+        if method == "GET" and path == "/ui/api/history":
+            return self._json(200, store.history(query.get("id", "")))
+        if method == "GET" and path == "/diff":
+            sides = []
+            for side in ("a", "b"):
+                rev, _, pid = query.get(side, "").partition(":")
+                rec = store.read_version(rev, pid) if is_uuid(pid) else None
+                if rec is None:
+                    return self._html(web.page("Not found", f"<h1>Version {side.upper()} not found</h1>"), 404)
+                sides.append((f"{rev[:10]}", rec))
+            (al, a), (bl, b) = sides
+            return self._html(web.diff_page(al, a, bl, b))
+        if method == "POST" and path == "/revert":
+            if not self._same_origin():
+                return self._error(403, "forbidden", "cross-site request refused")
+            form = {k: v[-1] for k, v in parse_qs(self._body().decode()).items()}
+            pid, commit = form.get("id", ""), form.get("commit", "")
+            if not is_uuid(pid):
+                raise BadRequest("bad id")
+            store.revert(pid, commit)
+            return self._send(303, b"", "text/plain", {"Location": f"/preset?id={pid}"})
+        return self._html(web.page("Not found", "<h1>Not found</h1>"), 404)
+
+
+def serve(host, port, store, auth, profiles_dir=None):
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(message)s")
+    httpd = make_server((host, port), store, auth, profiles_dir)
+    n = len(httpd.system) if httpd.system else 0
+    log.info("orca-config-cloud server on %s:%d (store %s, %d system presets)", host, port, store.repo_dir, n)
+    try:
+        httpd.serve_forever()
+    finally:
+        httpd.server_close()

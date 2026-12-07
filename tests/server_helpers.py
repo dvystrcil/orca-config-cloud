@@ -1,0 +1,100 @@
+"""Shared fixtures for the server tests: a real server on 127.0.0.1, a temporary store."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import secrets
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from orca_config_cloud.auth import Auth, User, hash_password
+from orca_config_cloud.cloudstore import ProfileStore
+from orca_config_cloud.server import make_server
+
+USERNAME = "owner"
+PASSWORD = "correct horse battery staple"
+
+
+class FakeClock:
+    def __init__(self, start=1_800_000_000):
+        self.now = start
+
+    def __call__(self):
+        return self.now
+
+
+def pkce_pair():
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+class ServerCase:
+    """Mixin: setUp starts a server, tearDown stops it. Use with unittest.TestCase."""
+
+    profiles_dir = None  # a system profiles dir for the overrides view, or None
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        tmp = Path(self._tmp.name)
+        self.clock = FakeClock()
+        self.store = ProfileStore(tmp / "store.git", clock=self.clock)
+        user = User(username=USERNAME, password_hash=hash_password(PASSWORD, iterations=1000),
+                    display_name="The Owner")
+        self.auth = Auth([user], secret=b"x" * 32, state_file=tmp / "auth-state.json", clock=self.clock)
+        self.httpd = make_server(("127.0.0.1", 0), self.store, self.auth, profiles_dir=self.profiles_dir)
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self._tmp.cleanup()
+
+    # -- HTTP -------------------------------------------------------------------------------
+    def request(self, method, path, body=None, headers=None, raw=False):
+        data = None
+        hdrs = dict(headers or {})
+        if body is not None:
+            if isinstance(body, (bytes, str)):
+                data = body.encode() if isinstance(body, str) else body
+            else:
+                data = json.dumps(body).encode()
+                hdrs.setdefault("Content-Type", "application/json")
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=hdrs)
+        try:
+            with urllib.request.urlopen(req) as r:
+                status, text = r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            with e:
+                status, text = e.code, e.read().decode()
+        if raw:
+            return status, text
+        return status, (json.loads(text) if text else None)
+
+    def login_session(self):
+        """Log in the way the /orcaslicer-login page does, and exchange the code like Orca."""
+        verifier, challenge = pkce_pair()
+        st, body = self.request("POST", "/auth/v1/authorize", {
+            "username": USERNAME, "password": PASSWORD,
+            "code_challenge": challenge, "code_challenge_method": "S256",
+        })
+        assert st == 200, (st, body)
+        st, session = self.request("POST", "/auth/v1/token?grant_type=pkce",
+                                   {"auth_code": body["code"], "code_verifier": verifier})
+        assert st == 200, (st, session)
+        return session
+
+    def bearer(self, session=None):
+        session = session or self.session
+        return {"Authorization": f"Bearer {session['access_token']}", "apikey": "anything"}
+
+    def basic(self, user=USERNAME, password=PASSWORD):
+        tok = base64.b64encode(f"{user}:{password}".encode()).decode()
+        return {"Authorization": f"Basic {tok}"}
