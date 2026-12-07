@@ -1,2 +1,8 @@
 __pycache__/
 *.pyc
+# contrib/compose/: your own users, domain and mirror key, never committed
+contrib/compose/users.json
+contrib/compose/.env
+contrib/compose/compose.override.yaml
+contrib/compose/mirror_key
+contrib/compose/mirror_known_hosts
