@@ -52,9 +52,31 @@ class WebHistoryTest(ServerCase, unittest.TestCase):
         self.assertIn("filament", html.lower())
 
     def test_preset_page_shows_two_versions(self):
-        st, html = self.get(f"/preset?id={PID}")
+        st, html = self.get(f"/preset?id={PID}&tab=history")
         self.assertEqual(st, 200)
         self.assertEqual(html.count('class="version"'), 2)
+
+    def test_preset_page_has_tabs_with_counts(self):
+        _, html = self.get(f"/preset?id={PID}")
+        self.assertIn('role="tablist"', html)
+        self.assertIn(f'href="/preset?id={PID}&amp;tab=overrides"', html)
+        self.assertIn(f'href="/preset?id={PID}&amp;tab=history"', html)
+        self.assertIn("History (2)", html)
+
+    def test_overrides_is_the_default_tab_and_hides_history(self):
+        _, html = self.get(f"/preset?id={PID}")
+        self.assertIn('<table class="overrides"', html)
+        self.assertNotIn('class="version"', html)
+        self.assertIn('aria-selected="true">Overrides', html)
+
+    def test_history_tab_hides_overrides(self):
+        _, html = self.get(f"/preset?id={PID}&tab=history")
+        self.assertNotIn('<table class="overrides"', html)
+        self.assertIn('aria-selected="true">History', html)
+
+    def test_unknown_tab_falls_back_to_overrides(self):
+        _, html = self.get(f"/preset?id={PID}&tab=nope")
+        self.assertIn('<table class="overrides"', html)
 
     def test_history_api_and_diff_between_versions(self):
         st, hist = self.request("GET", f"/ui/api/history?id={PID}", headers=self.basic())
@@ -83,9 +105,11 @@ class WebHistoryTest(ServerCase, unittest.TestCase):
         old = hist[1]["commit"]
         _, before = self.request("GET", "/api/v1/sync/pull", headers=self.bearer())
         self.clock.now += 60
-        st, _ = self.request("POST", "/revert", f"id={PID}&commit={old}",
-                             {**self.basic(), "Content-Type": "application/x-www-form-urlencoded"}, raw=True)
+        st, landed = self.request("POST", "/revert", f"id={PID}&commit={old}",
+                                  {**self.basic(), "Content-Type": "application/x-www-form-urlencoded"}, raw=True)
         self.assertIn(st, (200, 303))
+        # urllib follows the 303: the revert lands back on the history tab.
+        self.assertIn('aria-selected="true">History', landed)
         _, after = self.request("GET", f"/api/v1/sync/pull?cursor={before['next_cursor']}", headers=self.bearer())
         self.assertEqual(len(after["upserts"]), 1)
         self.assertEqual(after["upserts"][0]["content"]["nozzle_temperature"], "215")

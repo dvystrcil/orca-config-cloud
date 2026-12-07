@@ -21,7 +21,10 @@ th{font-weight:600;color:var(--muted);font-size:13px}td code,pre{font:13px ui-mo
 tr.changed td,tr.override.changed td{background:var(--chg)}tr.added td{background:var(--add)}tr.removed td{background:var(--del)}
 tr.same td{color:var(--muted)}nav{margin-bottom:16px}button{font:inherit;padding:4px 10px;cursor:pointer}
 ol.history{list-style:none;padding:0}li.version{display:flex;gap:12px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
-li.version form{margin:0 0 0 auto}.pill{font-size:12px;padding:1px 6px;border-radius:8px;border:1px solid var(--line)}
+li.version form{margin:0 0 0 auto}
+nav.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:20px 0 16px}
+nav.tabs a{padding:8px 14px;text-decoration:none;color:var(--muted);border:1px solid transparent;border-bottom:0;border-radius:6px 6px 0 0;margin-bottom:-1px}
+nav.tabs a[aria-selected="true"]{color:var(--fg);border-color:var(--line);background:var(--bg);font-weight:600}.pill{font-size:12px;padding:1px 6px;border-radius:8px;border:1px solid var(--line)}
 """
 
 
@@ -83,13 +86,28 @@ def index_page(profiles: list, system) -> bytes:
     return page("Presets", "".join(parts))
 
 
-def preset_page(rec: dict, history: list, system) -> bytes:
+TABS = ("overrides", "history")
+
+
+def preset_page(rec: dict, history: list, system, tab: str = "overrides") -> bytes:
     pid = rec["id"]
+    tab = tab if tab in TABS else "overrides"
     rows = compute_overrides(rec["content"], rec["type"], system)
+    changed = sum(1 for r in rows if r["status"] != "same")
     parts = [f"<h1>{escape(rec['name'])}</h1>",
              f'<p class="muted">{escape(TYPE_FOLDERS[rec["type"]])} · inherits '
              f'<b>{escape(rec["content"].get("inherits", "") or "nothing")}</b> · id <code>{escape(pid)}</code></p>',
-             "<h2>Overrides</h2>"]
+             '<nav class="tabs" role="tablist">']
+    for name, label in (("overrides", f"Overrides ({changed})"), ("history", f"History ({len(history)})")):
+        parts.append(f'<a role="tab" href="/preset?id={quote(pid)}&amp;tab={name}" '
+                     f'aria-selected="{"true" if name == tab else "false"}">{label}</a>')
+    parts.append("</nav>")
+    parts.append(_overrides_tab(rec, rows, system) if tab == "overrides" else _history_tab(pid, history))
+    return page(rec["name"], "".join(parts))
+
+
+def _overrides_tab(rec, rows, system) -> str:
+    parts = []
     parent = rec["content"].get("inherits") or ""
     if system is None or not len(system):
         parts.append('<p class="muted">No system profiles directory configured, so parent values are unknown.</p>')
@@ -97,13 +115,18 @@ def preset_page(rec: dict, history: list, system) -> bytes:
         parts.append(f'<p><b>The parent preset "{escape(parent)}" is not in the system profiles</b> of this '
                      'Orca version. It was probably renamed or removed upstream, so OrcaSlicer may not load '
                      'this preset as it was made.</p>')
-    parts.append("<table><tr><th>Setting</th><th>This preset</th><th>Parent value</th><th>Set by</th>"
-                 "<th></th></tr>")
+    parts.append('<table class="overrides"><tr><th>Setting</th><th>This preset</th><th>Parent value</th>'
+                 "<th>Set by</th><th></th></tr>")
     for r in rows:
         parts.append(f'<tr class="override {r["status"]}"><td>{escape(r["key"])}</td><td>{show(r["value"])}</td>'
                      f'<td>{show(r["parent_value"])}</td><td>{escape(r["parent_source"] or "")}</td>'
                      f'<td><span class="pill">{r["status"]}</span></td></tr>')
-    parts.append("</table><h2>History</h2>")
+    parts.append("</table>")
+    return "".join(parts)
+
+
+def _history_tab(pid, history) -> str:
+    parts = []
     if len(history) > 1:
         parts.append('<form action="/diff" method="get"><p class="muted">Pick two versions (A = older, '
                      'B = newer) and compare.</p>')
@@ -116,7 +139,7 @@ def preset_page(rec: dict, history: list, system) -> bytes:
                       f'<label>B <input type="radio" name="b" value="{escape(ref)}"{" checked" if i == 0 else ""}></label>')
         revert = ""
         if i > 0:
-            revert = (f'<button form="revert-{i}" title="Write this version as the newest one">Revert to this</button>')
+            revert = f'<button form="revert-{i}" title="Write this version as the newest one">Revert to this</button>'
         parts.append(f'<li class="version">{radios}<code>{escape(h["commit"][:10])}</code> {when(h["time"])} '
                      f'<span>{escape(h["subject"])}</span>{revert}</li>')
     parts.append("</ol>")
@@ -127,7 +150,7 @@ def preset_page(rec: dict, history: list, system) -> bytes:
             parts.append(f'<form id="revert-{i}" method="post" action="/revert">'
                          f'<input type="hidden" name="id" value="{escape(pid)}">'
                          f'<input type="hidden" name="commit" value="{escape(h["commit"])}"></form>')
-    return page(rec["name"], "".join(parts))
+    return "".join(parts)
 
 
 def diff_page(a_label: str, a: dict, b_label: str, b: dict) -> bytes:
