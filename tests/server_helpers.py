@@ -47,7 +47,9 @@ class ServerCase:
         user = User(username=USERNAME, password_hash=hash_password(PASSWORD, iterations=1000),
                     display_name="The Owner")
         self.auth = Auth([user], secret=b"x" * 32, state_file=tmp / "auth-state.json", clock=self.clock)
-        self.httpd = make_server(("127.0.0.1", 0), self.store, self.auth, profiles_dir=self.profiles_dir)
+        self.themes_dir = tmp / "state" / "themes"  # imported web UI themes: the state dir, not the store
+        self.httpd = make_server(("127.0.0.1", 0), self.store, self.auth, profiles_dir=self.profiles_dir,
+                                 themes_dir=self.themes_dir)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self._thread.start()

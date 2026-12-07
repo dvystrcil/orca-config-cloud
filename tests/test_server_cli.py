@@ -27,6 +27,14 @@ class ServerCliTest(unittest.TestCase):
             self.assertEqual(cli.main(["hash-password", "--stdin"]), 0)
         self.assertTrue(verify_password("s3cret", out.getvalue().strip()))
 
+    def test_serve_keeps_imported_themes_in_the_state_dir_not_the_store(self):
+        users = self.tmp / "users.json"
+        users.write_text(json.dumps({"users": [{"username": "a", "password_hash": "pbkdf2_sha256$1$x$y"}]}))
+        with mock.patch("orca_config_cloud.server.serve") as serve, redirect_stderr(io.StringIO()):
+            cli.main(["serve", "--store", str(self.tmp / "store.git"), "--users", str(users),
+                      "--state-dir", str(self.tmp / "state")])
+        self.assertEqual(serve.call_args.kwargs["themes_dir"], self.tmp / "state" / "themes")
+
     def test_users_file_is_loaded(self):
         f = self.tmp / "users.json"
         f.write_text(json.dumps({"users": [{"username": "a", "password_hash": "pbkdf2_sha256$1$x$y",

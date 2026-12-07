@@ -6,7 +6,7 @@ orca_cloud_url all set to this server's base URL. One server answers all three.
 API (OrcaSlicer v2.5.3 client): /api/v1/health, /api/v1/sync/{pull,push,force-push,delete},
 /auth/v1/{token,logout}, /orcaslicer-login; /api/v1/subscriptions, /api/v1/plugins/*,
 /api/v1/printers answer an empty list. Web UI (HTTP Basic auth, same users): /, /preset,
-/diff, /revert, /ui/api/history.
+/diff, /revert, /ui/api/history, /themes, /themes/import, /themes/delete.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from .auth import AuthError
 from .cloudstore import BadRequest, is_uuid
 from .login_page import LOGIN_HTML
 from .overrides import SystemProfiles
+from .themeimport import ThemeImportError, ThemeStore
 
 MAX_BODY = 2 * 1024 * 1024  # the client refuses anything over 1 MB itself
 log = logging.getLogger("orca_config_cloud.server")
@@ -35,15 +36,17 @@ EMPTY_LIST_PATHS = ("/api/v1/subscriptions", "/api/v1/plugins/subscriptions", "/
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, store, auth, system=None):
+    def __init__(self, addr, store, auth, system=None, themes=None):
         super().__init__(addr, Handler)
         self.store, self.auth, self.system = store, auth, system
+        self.themes = themes or ThemeStore(None)
 
 
-def make_server(addr, store, auth, profiles_dir=None, system=None) -> Server:
+def make_server(addr, store, auth, profiles_dir=None, system=None, themes_dir=None) -> Server:
+    """themes_dir: where imported web UI themes are kept (under the state dir, never the store)"""
     if system is None and profiles_dir:
         system = SystemProfiles(profiles_dir, require=True)
-    return Server(addr, store, auth, system)
+    return Server(addr, store, auth, system, ThemeStore(themes_dir))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -213,19 +216,24 @@ class Handler(BaseHTTPRequestHandler):
         return self._error(404, "not_found", "not implemented by orca-config-cloud")
 
     # -- web UI -----------------------------------------------------------------------------
+    def _form(self):
+        return {k: v[-1] for k, v in parse_qs(self._body().decode("utf-8", "replace")).items()}
+
     def _ui(self, method, path, query):
         if self._basic_user() is None:
             return self._need_basic()
-        store, system = self.server.store, self.server.system
+        store, system, themes = self.server.store, self.server.system, self.server.themes
+        imported = themes.for_page()
 
         if method == "GET" and path == "/":
             return self._html(web.index_page(store.profiles(), system, query.get("type", "filament"),
-                                             query.get("ftype", "")))
+                                             query.get("ftype", ""), imported))
         if method == "GET" and path == "/preset":
             rec = store.get(query.get("id", ""))
             if rec is None:
-                return self._html(web.page("Not found", "<h1>No such preset</h1>"), 404)
-            return self._html(web.preset_page(rec, store.history(rec["id"]), system, query.get("tab", "overrides")))
+                return self._html(web.page("Not found", "<h1>No such preset</h1>", imported), 404)
+            return self._html(web.preset_page(rec, store.history(rec["id"]), system, query.get("tab", "overrides"),
+                                              imported))
         if method == "GET" and path == "/ui/api/history":
             return self._json(200, store.history(query.get("id", "")))
         if method == "GET" and path == "/diff":
@@ -234,25 +242,52 @@ class Handler(BaseHTTPRequestHandler):
                 rev, _, pid = query.get(side, "").partition(":")
                 rec = store.read_version(rev, pid) if is_uuid(pid) else None
                 if rec is None:
-                    return self._html(web.page("Not found", f"<h1>Version {side.upper()} not found</h1>"), 404)
+                    return self._html(web.page("Not found", f"<h1>Version {side.upper()} not found</h1>", imported), 404)
                 sides.append((f"{rev[:10]}", rec))
             (al, a), (bl, b) = sides
-            return self._html(web.diff_page(al, a, bl, b))
+            return self._html(web.diff_page(al, a, bl, b, imported))
         if method == "POST" and path == "/revert":
             if not self._same_origin():
                 return self._error(403, "forbidden", "cross-site request refused")
-            form = {k: v[-1] for k, v in parse_qs(self._body().decode()).items()}
+            form = self._form()
             pid, commit = form.get("id", ""), form.get("commit", "")
             if not is_uuid(pid):
                 raise BadRequest("bad id")
             store.revert(pid, commit)
             return self._send(303, b"", "text/plain", {"Location": f"/preset?id={pid}&tab=history"})
-        return self._html(web.page("Not found", "<h1>Not found</h1>"), 404)
+        if method == "GET" and path == "/themes":
+            return self._html(web.themes_page(themes.list(), imported, used=query.get("use", "")))
+        if method == "POST" and path == "/themes/import":
+            if not self._same_origin():
+                return self._error(403, "forbidden", "cross-site request refused")
+            return self._import_theme(themes, self._form(), imported)
+        if method == "POST" and path == "/themes/delete":
+            if not self._same_origin():
+                return self._error(403, "forbidden", "cross-site request refused")
+            if not themes.delete(self._form().get("id", "")):
+                return self._html(web.page("Not found", "<h1>No such theme</h1>", imported), 404)
+            return self._send(303, b"", "text/plain", {"Location": "/themes"})
+        return self._html(web.page("Not found", "<h1>Not found</h1>", imported), 404)
+
+    def _import_theme(self, themes, form, imported):
+        """fetch the extension (themeimport.py: https to the registries only, capped, time-limited)"""
+        index = form.get("theme")
+        try:
+            if index is not None and not index.isdigit():
+                raise ThemeImportError("pick a theme from the list")
+            kind, r = themes.import_(form.get("ref", ""), None if index is None else int(index))
+        except ThemeImportError as e:
+            log.info("theme import refused: %s", e)
+            return self._html(web.themes_page(themes.list(), imported, error=str(e)), 400)
+        if kind == "choose":
+            return self._html(web.choose_theme_page(r, imported))
+        log.info("theme imported: %s from %s", r["id"], r["source"]["extension"])
+        return self._send(303, b"", "text/plain", {"Location": f"/themes?use={r['id']}"})
 
 
-def serve(host, port, store, auth, profiles_dir=None, system=None):
+def serve(host, port, store, auth, profiles_dir=None, system=None, themes_dir=None):
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(message)s")
-    httpd = make_server((host, port), store, auth, profiles_dir, system)
+    httpd = make_server((host, port), store, auth, profiles_dir, system, themes_dir)
     n = len(httpd.system) if httpd.system else 0
     log.info("orca-config-cloud server on %s:%d (store %s, %d system presets)", host, port, store.repo_dir, n)
     try:

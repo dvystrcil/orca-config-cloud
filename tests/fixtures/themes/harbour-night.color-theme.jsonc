@@ -1,0 +1,28 @@
+// A small VS Code colour theme written for the tests and the screenshot (not a published theme).
+// JSONC on purpose: comments and trailing commas, as VS Code theme files often have.
+{
+  "$schema": "vscode://schemas/color-theme",
+  "name": "Harbour Night",
+  "type": "dark",
+  "colors": {
+    /* surfaces */
+    "editor.background": "#14202e",
+    "editor.foreground": "#d5dde6",
+    "sideBar.background": "#101a26",
+    "sideBarSectionHeader.background": "#1a2938",
+    "editorWidget.background": "#182636",
+    "input.background": "#0d1620",
+    "panel.border": "#24384c",
+    // lists and focus
+    "list.activeSelectionBackground": "#1f6f8b",
+    "list.activeSelectionForeground": "#ffffff",
+    "list.hoverBackground": "#ffffff14",
+    "focusBorder": "#3fb5d6",
+    // buttons
+    "button.background": "#e0a43a",
+    "button.foreground": "#14202e",
+    "button.hoverBackground": "#f0b44a",
+    "descriptionForeground": "#93a4b5",
+  },
+  "tokenColors": [],
+}
