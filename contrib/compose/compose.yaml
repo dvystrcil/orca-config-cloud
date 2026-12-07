@@ -12,7 +12,7 @@ services:
   orca-config-cloud:
     # Built from a release tag of the public repo: no clone needed. To upgrade, change the tag,
     # then `docker compose build --pull && docker compose up -d`.
-    build: https://github.com/dvystrcil/orca-config-cloud.git#v0.2.0
+    build: https://github.com/dvystrcil/orca-config-cloud.git#v0.3.0
     # From a local clone instead (this file is in contrib/compose/):
     # build: ../..
     image: orca-config-cloud:local
