@@ -58,7 +58,7 @@ services:
     # Optional (`--profile https`): HTTPS on ports 80 and 443 with a Let's Encrypt
     # certificate for $OCC_DOMAIN. The host must be reachable from the internet on both.
     profiles: ["https"]
-    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b  # 2.11.9
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7  # 2.11.9
     environment:
       OCC_DOMAIN: ${OCC_DOMAIN:-}  # from .env; Caddy refuses to start without it
     ports:
