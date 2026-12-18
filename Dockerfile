@@ -28,7 +28,7 @@ ARG ORCA_TAG=v2.5.3
 ARG ORCA_SHA=40c05129f566f3aef354ef4f9a6b3761fc678365
 
 # python:3.15-alpine
-FROM python:3.15-alpine@sha256:93eab76ffab2e66f6de1d23462282416ab6f0d99938f18d5f2d2ba4fc3845b23 AS profiles
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b AS profiles
 ARG ORCA_TAG
 ARG ORCA_SHA
 RUN apk add --no-cache git
@@ -51,7 +51,7 @@ RUN set -eu; \
     echo "OrcaSlicer $ORCA_TAG ($got): $n JSON system profiles"; \
     [ "$n" -gt 1000 ]
 
-FROM python:3.15-alpine@sha256:93eab76ffab2e66f6de1d23462282416ab6f0d99938f18d5f2d2ba4fc3845b23
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 ARG ORCA_TAG
 ARG ORCA_SHA
 RUN apk add --no-cache git openssh-client
