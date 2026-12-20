@@ -1,4 +1,4 @@
-"""Command line: python3 -m orca_config_cloud {status,sync,log,serve,hash-password} ..."""
+"""Command line: python3 -m orca_config_cloud {status,sync,log,serve,hash-password,set-password} ..."""
 
 from __future__ import annotations
 
@@ -32,6 +32,14 @@ def user_folder_from_conf(data_dir) -> str:
     return folder or "default"
 
 
+def _env(name, default=None, cast=None):
+    """ORCA_CLOUD_<name> from the environment, or `default` if unset or empty."""
+    v = os.environ.get(f"ORCA_CLOUD_{name}")
+    if v in (None, ""):
+        return default
+    return cast(v) if cast else v
+
+
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="orca-config-cloud", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -56,11 +64,7 @@ def _parser() -> argparse.ArgumentParser:
                         description="Each option can also be set by the environment variable named in "
                                     "its help (ORCA_CLOUD_*); a flag wins over the environment.")
 
-    def env(name, default=None, cast=None):
-        v = os.environ.get(f"ORCA_CLOUD_{name}")
-        if v in (None, ""):
-            return default
-        return cast(v) if cast else v
+    env = _env
 
     sv.add_argument("--listen", default=env("LISTEN", "127.0.0.1:8080"),
                     help="host:port (default 127.0.0.1:8080; ORCA_CLOUD_LISTEN)")
@@ -90,6 +94,16 @@ def _parser() -> argparse.ArgumentParser:
                          "(ORCA_CLOUD_MIRROR_KNOWN_HOSTS)")
     hp = sub.add_parser("hash-password", help="print a password hash for the users file")
     hp.add_argument("--stdin", action="store_true", help="read the password from stdin instead of a prompt")
+    sp = sub.add_parser("set-password", help="give a users-file user a new password (in --state-dir/passwords.json)",
+                        description="Writes the new hash to passwords.json in the server's state dir. The running "
+                                    "server picks it up without a restart and signs the user out everywhere. "
+                                    "Putting a new hash in the users file later wins over this one.")
+    sp.add_argument("username")
+    sp.add_argument("--users", type=Path, default=env("USERS", cast=Path),
+                    help="the server's users file (ORCA_CLOUD_USERS). Required.")
+    sp.add_argument("--state-dir", type=Path, default=env("STATE_DIR", DEFAULT_STATE_DIR / "server", Path),
+                    help="the server's state dir (ORCA_CLOUD_STATE_DIR)")
+    sp.add_argument("--stdin", action="store_true", help="read the password from stdin instead of a prompt")
     return ap
 
 
@@ -97,7 +111,8 @@ def load_users(path):
     from .auth import User
 
     data = json.loads(Path(path).read_text())
-    users = [User(u["username"], u["password_hash"], u.get("display_name", "")) for u in data.get("users", [])]
+    users = [User(u["username"], u["password_hash"], u.get("display_name", ""), u.get("email", ""))
+             for u in data.get("users", [])]
     if not users:
         raise SystemExit(f"{path}: no users")
     return users
@@ -181,21 +196,46 @@ def _serve(args) -> int:
     return 0
 
 
-def _hash_password(args) -> int:
-    from .auth import hash_password
-
+def _read_new_password(args, nothing_done: str):
+    """A new password from stdin (--stdin) or typed twice at a prompt; None after printing why not."""
     if args.stdin:
         pw = sys.stdin.readline().rstrip("\n")
     else:
         # Ask twice: a typo here gives a hash for a password nobody knows (#25).
         pw = getpass.getpass("Password: ")
         if getpass.getpass("Password again: ") != pw:
-            print("the passwords do not match; no hash was printed", file=sys.stderr)
-            return 2
+            print(f"the passwords do not match; {nothing_done}", file=sys.stderr)
+            return None
     if not pw:
         print("empty password", file=sys.stderr)
+        return None
+    return pw
+
+
+def _hash_password(args) -> int:
+    from .auth import hash_password
+
+    pw = _read_new_password(args, "no hash was printed")
+    if pw is None:
         return 2
     print(hash_password(pw))
+    return 0
+
+
+def _set_password(args) -> int:
+    from .auth import hash_password
+    from .passwords import PasswordStore
+
+    users = load_users(args.users)
+    user = next((u for u in users if u.username == args.username), None)
+    if user is None:
+        print(f"{args.username}: not in {args.users}; set-password never adds a user", file=sys.stderr)
+        return 2
+    pw = _read_new_password(args, "nothing was changed")
+    if pw is None:
+        return 2
+    PasswordStore(args.state_dir / "passwords.json").set(user, hash_password(pw), users)
+    print(f"password set for {user.username}; their OrcaSlicer sessions are signed out")
     return 0
 
 
@@ -236,6 +276,10 @@ def main(argv=None) -> int:
         return _serve(args)
     if args.cmd == "hash-password":
         return _hash_password(args)
+    if args.cmd == "set-password":
+        if args.users is None:
+            ap.error("set-password needs --users (or ORCA_CLOUD_USERS)")
+        return _set_password(args)
     if args.target_is_copy and is_live_orca_dir(args.orca_dir):
         print(f"refusing: {args.orca_dir} is a live OrcaSlicer dir, not a copy", file=sys.stderr)
         return 2

@@ -476,9 +476,37 @@ as such.
     python3 -m orca_config_cloud serve --listen 127.0.0.1:8080 --store /srv/orca/store.git \
         --users users.json --profiles-dir /srv/orca-v2.5.3/resources/profiles
 
+Each user can also have an optional `"email"`. Nothing uses it yet; it is for password reset by
+email (#24).
+
 Then, with OrcaSlicer closed, set these in `OrcaSlicer.conf` → `"app"`. Use the same base URL
 for all three: `orca_api_url`, `orca_auth_url` and `orca_cloud_url`. Also set
 `"stealth_mode": false` and `"sync_user_preset": true`. Start Orca and log in.
+
+### Changing a password (`set-password`)
+
+    python3 -m orca_config_cloud set-password me --users users.json --state-dir /srv/orca/state
+    kubectl exec -it deploy/orca-config-cloud -- python3 -m orca_config_cloud set-password me
+    docker compose exec orca-config-cloud python3 -m orca_config_cloud set-password me
+
+It asks for the new password twice (or reads one line with `--stdin`). It refuses a username
+that is not in the users file: it never adds a user. In the container, `--users` and
+`--state-dir` come from `ORCA_CLOUD_USERS` and `ORCA_CLOUD_STATE_DIR`, so only the username is
+needed. Use the Deployment or service name that your setup has.
+
+The users file is a read-only mounted secret, so the new hash goes to
+`<state-dir>/passwords.json` (mode 0600, written to a temp file and then renamed):
+
+    {"version": 1, "users": {"me": {"password_hash": "pbkdf2_sha256$...", "set_at": 1800000000,
+                                    "base": "<sha256 of the users-file hash it replaced>"}}}
+
+- The running server sees the change without a restart: it re-reads the file when it changes.
+- The user is signed out everywhere. Refresh tokens issued before `set_at` are refused and
+  dropped, and so are access tokens with an older `iat`. Every OrcaSlicer signs in again.
+  (`set_at` is whole seconds, so a token issued in that same second still works.)
+- The users file still wins when you change it. An entry counts only while `base` matches the
+  user's current hash there. Put a new hash in the users file and restart: that is the forced
+  reset, and the old entry is dropped on the next write.
 
 ### Mirroring the store (`--mirror`)
 
@@ -523,7 +551,7 @@ vX.Y.Z.
   |---|---|---|
   | `ORCA_CLOUD_LISTEN` | `0.0.0.0:8080` | address and port |
   | `ORCA_CLOUD_STORE` | `/data/store.git` | the git store (PVC); created, or seeded from the mirror |
-  | `ORCA_CLOUD_STATE_DIR` | `/data/state` | refresh tokens and imported web UI themes (`themes/`); also the token key, unless the next row is set |
+  | `ORCA_CLOUD_STATE_DIR` | `/data/state` | refresh tokens, changed passwords (`passwords.json`) and imported web UI themes (`themes/`); also the token key, unless the next row is set |
   | `ORCA_CLOUD_JWT_SECRET_FILE` | unset | a mounted file with the token signing key, 64+ hex digits (`openssl rand -hex 32`); read, never written |
   | `ORCA_CLOUD_USERS` | `/etc/orca-config-cloud/users.json` | mount it (hashes from `hash-password`) |
   | `ORCA_CLOUD_PROFILES_DIR` | `/opt/orca-profiles` | baked in |
@@ -645,6 +673,9 @@ and ports 80 and 443 open to the internet for the certificate.
 
    Keep the file readable by uid 10001 (mode 0644 is enough). The server reads it at start, so
    restart the server after a change: `docker compose restart orca-config-cloud`.
+   To change a password later without editing this file, run
+   `docker compose exec orca-config-cloud python3 -m orca_config_cloud set-password me`
+   (section 7, "Changing a password").
 3. Set your domain:
 
        cp .env.example .env      # then set OCC_DOMAIN=orca.example.com
@@ -708,7 +739,9 @@ as a git bundle, then clone the bundle wherever you keep backups:
 
 For a copy after every change, set `ORCA_CLOUD_MIRROR` (a git remote, for example a bare repo
 on a NAS over ssh). See the commented lines in `compose.yaml` and "Mirroring the store" in
-section 7. The login state in `/data/state` needs no backup: without it, everyone logs in again.
+section 7. The login state in `/data/state` needs little backup: without it, everyone logs in
+again. The one exception is `passwords.json` there. Without it, passwords changed with
+`set-password` go back to the hashes in `users.json`.
 
 WARNING: `docker compose down -v` deletes the `occ-data` volume, and with it the store. Use
 `docker compose down` without `-v` to stop the server and keep the data.

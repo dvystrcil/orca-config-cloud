@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .cloudstore import new_user_id
+from .passwords import PasswordStore
 
 ACCESS_TTL = 3600
 CODE_TTL = 300
@@ -86,6 +87,7 @@ class User:
     username: str
     password_hash: str
     display_name: str = ""
+    email: str = ""  # optional, set by the admin in users.json; for reset mail (#24), unused yet
 
     @property
     def id(self) -> str:
@@ -99,12 +101,14 @@ class AuthError(Exception):
 
 
 class Auth:
-    def __init__(self, users, secret: bytes, state_file, clock=time.time):
+    def __init__(self, users, secret: bytes, state_file, clock=time.time, passwords_file=None):
         self.users = {u.username: u for u in users}
         self.by_id = {u.id: u for u in users}
         self.secret = secret
         self.state_file = Path(state_file)
         self.clock = clock
+        # Changed passwords (#24): next to the state file unless given.
+        self.passwords = PasswordStore(passwords_file or self.state_file.with_name("passwords.json"), clock=clock)
         self._lock = threading.Lock()
         self._codes = {}  # code -> {user_id, challenge, expires}
         self._refresh = self._load_state()  # sha256(token) -> {user_id, expires, successor?, rotated_at?}
@@ -118,7 +122,7 @@ class Auth:
 
     def _save_state(self):
         now = self.clock()
-        live = {k: v for k, v in self._refresh.items() if v["expires"] > now}
+        live = {k: v for k, v in self._refresh.items() if v["expires"] > now and not self._revoked(v)}
         self._refresh = live
         tmp = self.state_file.with_suffix(".tmp")
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -127,15 +131,28 @@ class Auth:
             json.dump({"refresh_tokens": live}, f)
         os.replace(tmp, self.state_file)
 
+    def _revoked(self, entry) -> bool:
+        """A refresh token issued before its user's last password change (#24)."""
+        user = self.by_id.get(entry["user_id"])
+        set_at = self.passwords.set_at(user.username) if user else None
+        # Entries from before #24 have no "issued"; every new one lives exactly REFRESH_TTL.
+        issued = entry.get("issued", entry["expires"] - REFRESH_TTL)
+        return set_at is not None and issued < set_at
+
     @staticmethod
     def _key(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
 
     # -- users ------------------------------------------------------------------------------
+    def current_hash(self, user: User) -> str:
+        """The hash a login is checked against: a live passwords.json entry, else users.json."""
+        entry = self.passwords.entry(user)
+        return entry["password_hash"] if entry else user.password_hash
+
     def check_password(self, username: str, password: str):
         user = self.users.get(username)
         # Hash even for an unknown user, so timing does not tell which names exist.
-        encoded = user.password_hash if user else dummy_hash()
+        encoded = self.current_hash(user) if user else dummy_hash()
         ok = verify_password(password or "", encoded)
         return user if (user and ok) else None
 
@@ -163,7 +180,13 @@ class Auth:
             return None
         if claims.get("exp", 0) <= self.clock():
             return None
-        return self.by_id.get(claims.get("sub"))
+        user = self.by_id.get(claims.get("sub"))
+        if user is None:
+            return None
+        set_at = self.passwords.set_at(user.username)
+        if set_at is not None and claims.get("iat", 0) < set_at:
+            return None  # issued before the password changed (#24)
+        return user
 
     def _session(self, user: User, refresh_token: str) -> dict:
         now = int(self.clock())
@@ -177,7 +200,8 @@ class Auth:
 
     def _new_refresh(self, user: User) -> str:
         token = secrets.token_urlsafe(32)
-        self._refresh[self._key(token)] = {"user_id": user.id, "expires": self.clock() + REFRESH_TTL}
+        now = self.clock()
+        self._refresh[self._key(token)] = {"user_id": user.id, "issued": now, "expires": now + REFRESH_TTL}
         return token
 
     # -- flows ------------------------------------------------------------------------------
@@ -210,7 +234,7 @@ class Auth:
         with self._lock:
             now = self.clock()
             entry = self._refresh.get(self._key(token or ""))
-            if entry is None or entry["expires"] <= now:
+            if entry is None or entry["expires"] <= now or self._revoked(entry):
                 return None
             user = self.by_id.get(entry["user_id"])
             if user is None:
@@ -224,6 +248,16 @@ class Auth:
             entry["expires"] = min(entry["expires"], now + REUSE_GRACE + 1)
             self._save_state()
             return self._session(user, successor)
+
+    def set_password(self, username: str, password: str, iterations: int = PBKDF2_ITERATIONS):
+        """Give a users.json user a new password (in passwords.json) and sign them out everywhere."""
+        user = self.users.get(username)
+        if user is None:
+            raise KeyError(username)
+        encoded = hash_password(password, iterations)
+        with self._lock:
+            self.passwords.set(user, encoded, self.users.values())
+        self.logout(user)
 
     def logout(self, user: User):
         with self._lock:
