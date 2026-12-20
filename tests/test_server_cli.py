@@ -133,6 +133,18 @@ class ServerCliTest(unittest.TestCase):
                       "--state-dir", str(self.tmp / "state")])
         self.assertEqual(serve.call_args.kwargs["themes_dir"], self.tmp / "state" / "themes")
 
+    def test_serve_passes_trusted_proxies_from_flag_or_environment(self):
+        users = self.tmp / "users.json"
+        users.write_text(json.dumps({"users": [{"username": "a", "password_hash": "pbkdf2_sha256$1$x$y"}]}))
+        base = ["serve", "--store", str(self.tmp / "store.git"), "--users", str(users),
+                "--state-dir", str(self.tmp / "state")]
+        for argv, environ, want in ((base, {}, 0), (base + ["--trusted-proxies", "2"], {}, 2),
+                                    (base, {"ORCA_CLOUD_TRUSTED_PROXIES": "1"}, 1)):
+            with mock.patch("orca_config_cloud.server.serve") as serve, redirect_stderr(io.StringIO()), \
+                    mock.patch.dict("os.environ", environ):
+                cli.main(argv)
+            self.assertEqual(serve.call_args.kwargs["trusted_proxies"], want, (argv, environ))
+
     def test_users_file_is_loaded(self):
         f = self.tmp / "users.json"
         f.write_text(json.dumps({"users": [{"username": "a", "password_hash": "pbkdf2_sha256$1$x$y",

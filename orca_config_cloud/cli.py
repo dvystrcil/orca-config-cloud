@@ -92,6 +92,10 @@ def _parser() -> argparse.ArgumentParser:
     sv.add_argument("--mirror-known-hosts", type=Path, metavar="FILE", default=env("MIRROR_KNOWN_HOSTS", cast=Path),
                     help="known_hosts for an ssh:// --mirror; host keys are checked strictly "
                          "(ORCA_CLOUD_MIRROR_KNOWN_HOSTS)")
+    sv.add_argument("--trusted-proxies", type=int, metavar="N", default=env("TRUSTED_PROXIES", 0, int),
+                    help="proxy hops in front of the server (a gateway, Caddy); with N > 0 the client address for "
+                         "rate limits is the Nth X-Forwarded-For entry from the right, else the socket address "
+                         "(default 0; ORCA_CLOUD_TRUSTED_PROXIES)")
     hp = sub.add_parser("hash-password", help="print a password hash for the users file")
     hp.add_argument("--stdin", action="store_true", help="read the password from stdin instead of a prompt")
     sp = sub.add_parser("set-password", help="give a users-file user a new password (in --state-dir/passwords.json)",
@@ -186,7 +190,7 @@ def _serve(args) -> int:
     signal.signal(signal.SIGTERM, _stop)
     try:
         serve(host or "127.0.0.1", int(port), store, auth, system=store.system,
-              themes_dir=args.state_dir / "themes")
+              themes_dir=args.state_dir / "themes", trusted_proxies=args.trusted_proxies)
     except KeyboardInterrupt:
         logging.getLogger("orca_config_cloud.server").info("stopping")
     finally:
