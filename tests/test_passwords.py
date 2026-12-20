@@ -88,5 +88,72 @@ class PasswordStoreTest(unittest.TestCase):
         self.assertIsNotNone(a.check_password("alice", OLD))
 
 
+
+class PasswordChangeSignsOutTest(unittest.TestCase):
+    """Design section 4: a change removes the user's refresh tokens and refuses access tokens
+    issued before set_at, whether the change was made in this process or another one."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.clock = FakeClock()
+        self.alice, self.bob = user(), user("bob")
+        self.server = self.auth()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def auth(self):
+        return Auth([self.alice, self.bob], b"k" * 32, self.tmp / "auth-state.json", clock=self.clock)
+
+    def session(self, a, who):
+        u = a.users[who]
+        return a._session(u, a._new_refresh(u))
+
+    def test_change_in_this_process_drops_refresh_tokens_and_old_access_tokens(self):
+        old, other = self.session(self.server, "alice"), self.session(self.server, "bob")
+        self.clock.now += 10
+        self.server.set_password("alice", NEW, iterations=1000)
+        self.assertIsNone(self.server.refresh(old["refresh_token"]))
+        self.assertIsNone(self.server.verify_access(old["access_token"]))
+        self.assertIsNotNone(self.server.refresh(other["refresh_token"]), "other users keep their sessions")
+        self.assertNotIn(self.alice.id, json.dumps(json.loads((self.tmp / "auth-state.json").read_text())))
+        fresh = self.session(self.server, "alice")
+        self.assertEqual(self.server.verify_access(fresh["access_token"]).username, "alice")
+        self.assertIsNotNone(self.server.refresh(fresh["refresh_token"]))
+
+    def test_change_from_another_process_signs_the_user_out_of_the_running_server(self):
+        old = self.session(self.server, "alice")
+        self.server._save_state()
+        self.clock.now += 10
+        self.auth().set_password("alice", NEW, iterations=1000)  # set-password via kubectl exec
+        self.assertIsNone(self.server.verify_access(old["access_token"]))
+        self.assertIsNone(self.server.refresh(old["refresh_token"]))
+        self.server.logout(self.bob)  # any later write of auth-state.json drops alice's old tokens
+        self.assertNotIn(self.alice.id, (self.tmp / "auth-state.json").read_text())
+
+    def test_change_while_the_server_is_down_holds_after_a_restart(self):
+        old = self.session(self.server, "alice")
+        self.server._save_state()
+        self.clock.now += 10
+        self.auth().set_password("alice", NEW, iterations=1000)
+        restarted = self.auth()
+        self.assertIsNone(restarted.verify_access(old["access_token"]))
+        self.assertIsNone(restarted.refresh(old["refresh_token"]))
+
+    def test_tokens_from_before_this_release_are_judged_by_their_expiry(self):
+        # auth-state.json written by an older release has no "issued" field.
+        old = self.session(self.server, "alice")
+        self.server._save_state()
+        state = json.loads((self.tmp / "auth-state.json").read_text())
+        for entry in state["refresh_tokens"].values():
+            entry.pop("issued", None)
+        (self.tmp / "auth-state.json").write_text(json.dumps(state))
+        self.assertIsNotNone(self.auth().refresh(old["refresh_token"]), "no change yet: still valid")
+        self.clock.now += 10
+        self.auth().set_password("alice", NEW, iterations=1000)
+        self.assertIsNone(self.auth().refresh(old["refresh_token"]))
+
+
 if __name__ == "__main__":
     unittest.main()

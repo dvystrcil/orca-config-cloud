@@ -68,6 +68,13 @@ class ServerCliTest(unittest.TestCase):
         users = cli.load_users(f)
         self.assertEqual([(u.username, u.display_name) for u in users], [("a", "A")])
 
+    def test_users_file_email_is_optional(self):
+        f = self.tmp / "users.json"
+        f.write_text(json.dumps({"users": [
+            {"username": "a", "password_hash": "pbkdf2_sha256$1$x$y", "email": "a@example.com"},
+            {"username": "b", "password_hash": "pbkdf2_sha256$1$x$y"}]}))
+        self.assertEqual([u.email for u in cli.load_users(f)], ["a@example.com", ""])
+
     def test_users_file_without_users_is_an_error(self):
         f = self.tmp / "users.json"
         f.write_text(json.dumps({"users": []}))

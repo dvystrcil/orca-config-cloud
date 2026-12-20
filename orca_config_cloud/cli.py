@@ -97,7 +97,8 @@ def load_users(path):
     from .auth import User
 
     data = json.loads(Path(path).read_text())
-    users = [User(u["username"], u["password_hash"], u.get("display_name", "")) for u in data.get("users", [])]
+    users = [User(u["username"], u["password_hash"], u.get("display_name", ""), u.get("email", ""))
+             for u in data.get("users", [])]
     if not users:
         raise SystemExit(f"{path}: no users")
     return users

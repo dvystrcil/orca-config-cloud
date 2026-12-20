@@ -75,6 +75,12 @@ class PasswordStore:
             return None
         return e
 
+    def set_at(self, username: str):
+        """When this user's password last changed here (epoch seconds), or None. Stale entries
+        count too, until the next write drops them: refusing a pre-change token is the safe side."""
+        e = self._current().get(username)
+        return e["set_at"] if e else None
+
     def set(self, user, password_hash: str, users) -> dict:
         """Record a new password for `user`. `users` is every User in users.json: entries for
         anyone else who is gone, or whose entry is stale, are dropped. Returns the entry."""

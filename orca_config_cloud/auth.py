@@ -87,6 +87,7 @@ class User:
     username: str
     password_hash: str
     display_name: str = ""
+    email: str = ""  # optional, set by the admin in users.json; for reset mail (#24), unused yet
 
     @property
     def id(self) -> str:
@@ -121,7 +122,7 @@ class Auth:
 
     def _save_state(self):
         now = self.clock()
-        live = {k: v for k, v in self._refresh.items() if v["expires"] > now}
+        live = {k: v for k, v in self._refresh.items() if v["expires"] > now and not self._revoked(v)}
         self._refresh = live
         tmp = self.state_file.with_suffix(".tmp")
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -129,6 +130,14 @@ class Auth:
         with os.fdopen(fd, "w") as f:
             json.dump({"refresh_tokens": live}, f)
         os.replace(tmp, self.state_file)
+
+    def _revoked(self, entry) -> bool:
+        """A refresh token issued before its user's last password change (#24)."""
+        user = self.by_id.get(entry["user_id"])
+        set_at = self.passwords.set_at(user.username) if user else None
+        # Entries from before #24 have no "issued"; every new one lives exactly REFRESH_TTL.
+        issued = entry.get("issued", entry["expires"] - REFRESH_TTL)
+        return set_at is not None and issued < set_at
 
     @staticmethod
     def _key(token: str) -> str:
@@ -171,7 +180,13 @@ class Auth:
             return None
         if claims.get("exp", 0) <= self.clock():
             return None
-        return self.by_id.get(claims.get("sub"))
+        user = self.by_id.get(claims.get("sub"))
+        if user is None:
+            return None
+        set_at = self.passwords.set_at(user.username)
+        if set_at is not None and claims.get("iat", 0) < set_at:
+            return None  # issued before the password changed (#24)
+        return user
 
     def _session(self, user: User, refresh_token: str) -> dict:
         now = int(self.clock())
@@ -185,7 +200,8 @@ class Auth:
 
     def _new_refresh(self, user: User) -> str:
         token = secrets.token_urlsafe(32)
-        self._refresh[self._key(token)] = {"user_id": user.id, "expires": self.clock() + REFRESH_TTL}
+        now = self.clock()
+        self._refresh[self._key(token)] = {"user_id": user.id, "issued": now, "expires": now + REFRESH_TTL}
         return token
 
     # -- flows ------------------------------------------------------------------------------
@@ -218,7 +234,7 @@ class Auth:
         with self._lock:
             now = self.clock()
             entry = self._refresh.get(self._key(token or ""))
-            if entry is None or entry["expires"] <= now:
+            if entry is None or entry["expires"] <= now or self._revoked(entry):
                 return None
             user = self.by_id.get(entry["user_id"])
             if user is None:
