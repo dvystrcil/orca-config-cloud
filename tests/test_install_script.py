@@ -467,3 +467,46 @@ class OptionsTest(InstallScriptTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResetEmailTest(InstallScriptTestCase):
+    """--email: the address a password-reset link goes to (#24). Optional, per user."""
+
+    def test_reset_email_is_written_for_the_user(self):
+        h = self.harness()
+        r = self.install(h, "--email", "me@example.com")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(h.users()[0]["email"], "me@example.com")
+
+    def test_reset_email_is_optional(self):
+        h = self.harness()
+        r = self.install(h)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("email", h.users()[0])
+
+    def test_reset_email_with_add_user(self):
+        h = self.harness()
+        self.assertEqual(self.install(h).returncode, 0)
+        r = self.install(h, "--add-user", "--email", "friend@example.org", user="friend")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([u.get("email") for u in h.users()], [None, "friend@example.org"])
+
+    def test_reset_email_from_the_environment(self):
+        h = self.harness()
+        r = self.install(h, env={"OCC_EMAIL": "me@example.com"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(h.users()[0]["email"], "me@example.com")
+
+    def test_reset_bad_email_is_refused_before_anything_is_written(self):
+        h = self.harness()
+        for bad in ('me"@example.com', "not-an-address", "a@b", "me@example.com\n"):
+            r = self.install(h, "--email", bad)
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertFalse(h.install_dir.exists(), bad)
+
+    def test_reset_email_without_a_user_to_write_is_refused(self):
+        h = self.harness()
+        self.assertEqual(self.install(h).returncode, 0)
+        r = h.run("--email", "me@example.com")  # users.json is kept: nothing to put it in
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--email", r.stderr)

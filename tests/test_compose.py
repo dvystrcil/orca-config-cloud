@@ -81,6 +81,29 @@ class AppServiceTest(unittest.TestCase):
         self.assertEqual(ports, ["127.0.0.1:8080:8080"])
 
 
+class ResetMailExampleTest(unittest.TestCase):
+    """The commented SMTP settings for password reset by email (#24), mirror_key's pattern."""
+
+    def setUp(self):
+        self.text = COMPOSE.read_text()
+
+    def test_reset_smtp_settings_are_commented_examples(self):
+        for name in ("ORCA_CLOUD_SMTP_HOST", "ORCA_CLOUD_SMTP_PORT", "ORCA_CLOUD_SMTP_USER",
+                     "ORCA_CLOUD_MAIL_FROM", "ORCA_CLOUD_PUBLIC_URL"):
+            self.assertRegex(self.text, rf"(?m)^ +# {name}: \S", name)
+        self.assertRegex(self.text, r"(?m)^ +# ORCA_CLOUD_SMTP_PASSWORD_FILE: /run/secrets/smtp_password$")
+        self.assertNotRegex(self.text, r"ORCA_CLOUD_SMTP_PASSWORD:", "never the password itself")
+
+    def test_reset_smtp_password_is_a_commented_secret(self):
+        self.assertRegex(self.text, r"(?m)^ +# - smtp_password$")
+        self.assertRegex(self.text, r"(?m)^  # smtp_password:\n    # file: ./smtp_password$")
+
+    def test_reset_example_users_file_has_an_email(self):
+        import json
+        users = json.loads((COMPOSE_DIR / "users.json.example").read_text())["users"]
+        self.assertTrue(users[0]["email"].endswith("@example.com"))
+
+
 class CaddyServiceTest(unittest.TestCase):
     def setUp(self):
         self.svc = service_block("caddy")
