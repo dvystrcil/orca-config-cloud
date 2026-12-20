@@ -71,6 +71,12 @@ class ResetTokenTest(unittest.TestCase):
         self.assertIsNone(self.reset(token, password="third password"))
         self.assertIsNotNone(self.auth.check_password("alice", NEW))
 
+    def test_reset_token_is_spent_even_when_the_password_is_refused(self):
+        _, token = self.auth.create_reset_token("alice")
+        self.assertIsNone(self.reset(token, password=""))
+        self.assertIsNone(self.reset(token))
+        self.assertIsNotNone(self.auth.check_password("alice", OLD))
+
     def test_reset_token_check_does_not_consume_it(self):
         _, token = self.auth.create_reset_token("alice")
         self.assertTrue(self.auth.reset_token_valid(token))

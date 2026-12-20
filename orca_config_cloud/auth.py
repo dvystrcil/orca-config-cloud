@@ -297,14 +297,14 @@ class Auth:
     def reset_password(self, token, password: str, iterations: int = PBKDF2_ITERATIONS):
         """Spend a reset token (right or wrong, it is gone) and set the new password. The User,
         or None if the token is unknown, used, expired or older than a later password change."""
-        if not isinstance(token, str) or not password:
+        if not isinstance(token, str):
             return None
         with self._lock:
             entry = self._reset.pop(self._key(token), None)
             if entry is not None:
                 self._save_state()
             user = self._live_reset(entry)
-        if user is None:
+        if user is None or not password:
             return None
         self.set_password(user.username, password, iterations)
         return user
