@@ -24,7 +24,7 @@ from . import web
 from . import reset_pages
 from .auth import RESET_TTL, AuthError
 from .cloudstore import BadRequest, is_uuid
-from .login_page import LOGIN_HTML
+from .login_page import login_html
 from .overrides import SystemProfiles
 from .ratelimit import RateLimits, client_ip
 from .resetmail import ResetMailer
@@ -90,6 +90,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
     def _html(self, body: bytes, status=200, headers=None):
+        if self.server.reset_mail is not None:
+            body = body.replace(web.FOOTER_SLOT, web.FORGOT_FOOTER, 1)
         self._send(status, body, "text/html; charset=utf-8",
                    {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
                     "script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'",
@@ -152,7 +154,8 @@ class Handler(BaseHTTPRequestHandler):
         return user, 0
 
     def _need_basic(self):
-        self._send(401, b"Sign in required", "text/plain",
+        # The browser shows this page when the user cancels its password prompt.
+        self._html(reset_pages.sign_in_required_page(forgot=self.server.reset_mail is not None), 401,
                    {"WWW-Authenticate": 'Basic realm="orca-config-cloud", charset="UTF-8"'})
 
     def _same_origin(self) -> bool:
@@ -182,7 +185,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/") or path.startswith("/auth/"):
                 self._api(method, path, query)
             elif path == "/orcaslicer-login" and method == "GET":
-                self._send(200, LOGIN_HTML.encode(), "text/html; charset=utf-8")
+                self._send(200, login_html(forgot=self.server.reset_mail is not None), "text/html; charset=utf-8")
             elif path in ("/forgot", "/reset"):
                 self._reset_flow(method, path, query)
             else:
@@ -385,9 +388,11 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(303, b"", "text/plain", {"Location": f"/themes?use={r['id']}"})
 
 
-def serve(host, port, store, auth, profiles_dir=None, system=None, themes_dir=None, trusted_proxies=0):
+def serve(host, port, store, auth, profiles_dir=None, system=None, themes_dir=None, trusted_proxies=0,
+          mail_sender=None, public_url=None):
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(message)s")
-    httpd = make_server((host, port), store, auth, profiles_dir, system, themes_dir, trusted_proxies)
+    httpd = make_server((host, port), store, auth, profiles_dir, system, themes_dir, trusted_proxies,
+                        mail_sender, public_url)
     n = len(httpd.system) if httpd.system else 0
     log.info("orca-config-cloud server on %s:%d (store %s, %d system presets)", host, port, store.repo_dir, n)
     try:

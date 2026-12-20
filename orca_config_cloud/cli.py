@@ -96,6 +96,23 @@ def _parser() -> argparse.ArgumentParser:
                     help="proxy hops in front of the server (a gateway, Caddy); with N > 0 the client address for "
                          "rate limits is the Nth X-Forwarded-For entry from the right, else the socket address "
                          "(default 0; ORCA_CLOUD_TRUSTED_PROXIES)")
+    # Password reset by email (#24): off unless --smtp-host is set.
+    sv.add_argument("--smtp-host", default=env("SMTP_HOST"),
+                    help="SMTP relay for password-reset mail; unset = reset by email is off and only the admin "
+                         "can reset (set-password) (ORCA_CLOUD_SMTP_HOST)")
+    sv.add_argument("--smtp-port", type=int, default=env("SMTP_PORT", 587, int),
+                    help="587 = STARTTLS (default), 465 = implicit TLS (ORCA_CLOUD_SMTP_PORT)")
+    sv.add_argument("--smtp-user", default=env("SMTP_USER"), help="SMTP login, if the relay needs one "
+                    "(ORCA_CLOUD_SMTP_USER)")
+    sv.add_argument("--smtp-password-file", type=Path, metavar="FILE", default=env("SMTP_PASSWORD_FILE", cast=Path),
+                    help="file holding the SMTP password (a mounted secret; never the value itself; "
+                         "ORCA_CLOUD_SMTP_PASSWORD_FILE)")
+    sv.add_argument("--mail-from", default=env("MAIL_FROM"),
+                    help="From: address of reset mail; required with --smtp-host (ORCA_CLOUD_MAIL_FROM)")
+    sv.add_argument("--public-url", default=env("PUBLIC_URL"),
+                    help="the server's address as users reach it, e.g. https://orca.example.com; the reset link "
+                         "is built from it, never from the request; required with --smtp-host "
+                         "(ORCA_CLOUD_PUBLIC_URL)")
     hp = sub.add_parser("hash-password", help="print a password hash for the users file")
     hp.add_argument("--stdin", action="store_true", help="read the password from stdin instead of a prompt")
     sp = sub.add_parser("set-password", help="give a users-file user a new password (in --state-dir/passwords.json)",
@@ -168,6 +185,35 @@ def jwt_secret(args) -> bytes:
     return key
 
 
+def mail_settings(args):
+    """(sender or None, public_url or None) for password reset by email; SystemExit(2) with the
+    reason when --smtp-host is set but the rest is not usable."""
+    from urllib.parse import urlsplit
+
+    from .mailer import SmtpSender
+
+    if not args.smtp_host:
+        return None, None
+
+    def fail(msg):
+        print(f"error: {msg}", file=sys.stderr)
+        raise SystemExit(2)
+
+    if not args.public_url:
+        fail("--smtp-host needs --public-url (ORCA_CLOUD_PUBLIC_URL) to build the reset link")
+    if urlsplit(args.public_url).scheme not in ("http", "https") or not urlsplit(args.public_url).netloc:
+        fail(f"--public-url must be http(s)://host[:port], not {args.public_url!r}")
+    if not args.mail_from:
+        fail("--smtp-host needs --mail-from (ORCA_CLOUD_MAIL_FROM)")
+    password = None
+    if args.smtp_password_file is not None:
+        try:
+            password = Path(args.smtp_password_file).read_text().strip()
+        except OSError as e:
+            fail(f"--smtp-password-file: {e.strerror}")
+    return SmtpSender(args.smtp_host, args.smtp_port, args.smtp_user, password, args.mail_from), args.public_url
+
+
 def _serve(args) -> int:
     import logging
 
@@ -177,6 +223,12 @@ def _serve(args) -> int:
 
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(name)s %(message)s")
     host, _, port = args.listen.rpartition(":")
+    try:
+        sender, public_url = mail_settings(args)
+    except SystemExit as e:
+        return int(e.code)
+    log = logging.getLogger("orca_config_cloud.server")
+    log.info("password reset by email: %s", "on" if sender else "off")
     auth = Auth(load_users(args.users), jwt_secret(args), args.state_dir / "auth-state.json")
     try:
         store, mirror = open_store(args)
@@ -190,9 +242,10 @@ def _serve(args) -> int:
     signal.signal(signal.SIGTERM, _stop)
     try:
         serve(host or "127.0.0.1", int(port), store, auth, system=store.system,
-              themes_dir=args.state_dir / "themes", trusted_proxies=args.trusted_proxies)
+              themes_dir=args.state_dir / "themes", trusted_proxies=args.trusted_proxies,
+              mail_sender=sender, public_url=public_url)
     except KeyboardInterrupt:
-        logging.getLogger("orca_config_cloud.server").info("stopping")
+        log.info("stopping")
     finally:
         if mirror is not None:
             mirror.flush(30)

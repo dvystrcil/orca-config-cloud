@@ -224,3 +224,35 @@ class ResetOffTest(ServerCase, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResetLinksTest(ResetCase, unittest.TestCase):
+    def test_reset_login_page_links_forgot_under_sign_in(self):
+        _, _, page = self.call("GET", "/orcaslicer-login")
+        self.assertIn('href="/forgot"', page)
+        self.assertIn("Forgot password?", page)
+        self.assertLess(page.index('id="b"'), page.index('href="/forgot"'))
+
+    def test_reset_web_ui_401_is_a_page_with_the_link(self):
+        st, headers, page = self.call("GET", "/")
+        self.assertEqual(st, 401)
+        self.assertIn("Basic", headers["WWW-Authenticate"])
+        self.assertTrue(headers["Content-Type"].startswith("text/html"))
+        self.assertIn('href="/forgot?from=web"', page)
+
+    def test_reset_web_ui_footer_links_forgot(self):
+        st, _, page = self.call("GET", "/", headers=self.basic())
+        self.assertEqual(st, 200)
+        self.assertIn('href="/forgot?from=web"', page)
+        st, _, page = self.call("GET", "/themes", headers=self.basic())
+        self.assertIn('href="/forgot?from=web"', page)
+
+
+class ResetLinksOffTest(ResetCase, unittest.TestCase):
+    reset_by_email = False
+
+    def test_reset_links_are_hidden_without_mail(self):
+        for path, headers in (("/orcaslicer-login", None), ("/", None), ("/", self.basic())):
+            _, _, page = self.call("GET", path, headers=headers)
+            self.assertNotIn("/forgot", page, path)
+            self.assertNotIn("Forgot", page, path)
