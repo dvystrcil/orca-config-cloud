@@ -63,6 +63,24 @@ def verify_password(password: str, encoded: str) -> bool:
     return hmac.compare_digest(_b64(dk), expected)
 
 
+_dummy = None
+_dummy_lock = threading.Lock()
+
+
+def dummy_hash() -> str:
+    """A hash with the real iteration count, built once per process, for unknown users.
+
+    Verifying against it costs the same as verifying a real user's hash, so login timing
+    does not tell which user names exist.
+    """
+    global _dummy
+    if _dummy is None:
+        with _dummy_lock:
+            if _dummy is None:
+                _dummy = hash_password(secrets.token_urlsafe(16))
+    return _dummy
+
+
 @dataclass(frozen=True)
 class User:
     username: str
@@ -117,7 +135,7 @@ class Auth:
     def check_password(self, username: str, password: str):
         user = self.users.get(username)
         # Hash even for an unknown user, so timing does not tell which names exist.
-        encoded = user.password_hash if user else hash_password("x", iterations=1000)
+        encoded = user.password_hash if user else dummy_hash()
         ok = verify_password(password or "", encoded)
         return user if (user and ok) else None
 
