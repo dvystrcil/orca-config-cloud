@@ -24,6 +24,7 @@ from .auth import AuthError
 from .cloudstore import BadRequest, is_uuid
 from .login_page import LOGIN_HTML
 from .overrides import SystemProfiles
+from .ratelimit import RateLimits, client_ip
 from .themeimport import ThemeImportError, ThemeStore
 
 MAX_BODY = 2 * 1024 * 1024  # the client refuses anything over 1 MB itself
@@ -36,17 +37,19 @@ EMPTY_LIST_PATHS = ("/api/v1/subscriptions", "/api/v1/plugins/subscriptions", "/
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, store, auth, system=None, themes=None):
+    def __init__(self, addr, store, auth, system=None, themes=None, trusted_proxies=0):
         super().__init__(addr, Handler)
         self.store, self.auth, self.system = store, auth, system
         self.themes = themes or ThemeStore(None)
+        self.limits = RateLimits(clock=auth.clock)
+        self.trusted_proxies = trusted_proxies  # proxy hops whose X-Forwarded-For entries are believed
 
 
-def make_server(addr, store, auth, profiles_dir=None, system=None, themes_dir=None) -> Server:
+def make_server(addr, store, auth, profiles_dir=None, system=None, themes_dir=None, trusted_proxies=0) -> Server:
     """themes_dir: where imported web UI themes are kept (under the state dir, never the store)"""
     if system is None and profiles_dir:
         system = SystemProfiles(profiles_dir, require=True)
-    return Server(addr, store, auth, system, ThemeStore(themes_dir))
+    return Server(addr, store, auth, system, ThemeStore(themes_dir), trusted_proxies)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -80,8 +83,20 @@ class Handler(BaseHTTPRequestHandler):
                     "script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'",
                     "X-Frame-Options": "DENY"})
 
-    def _error(self, status, code, message):
-        self._json(status, {"error_code": code, "msg": message, "status": "failed"})
+    def _error(self, status, code, message, headers=None):
+        body = json.dumps({"error_code": code, "msg": message, "status": "failed"}).encode()
+        self._send(status, body, headers=headers)
+
+    def _too_many(self, wait, as_json=True):
+        """429, the same for every username, so it never tells which ones exist."""
+        headers = {"Retry-After": str(wait)}
+        if as_json:
+            return self._error(429, "too_many_requests", "Too many attempts. Try again later.", headers)
+        return self._send(429, b"Too many sign-in attempts. Try again later.", "text/plain", headers)
+
+    def _client_ip(self):
+        forwarded = ",".join(self.headers.get_all("X-Forwarded-For") or [])
+        return client_ip(self.client_address[0], forwarded, self.server.trusted_proxies)
 
     def _body(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -102,14 +117,27 @@ class Handler(BaseHTTPRequestHandler):
         return self.server.auth.verify_access(h[7:]) if h.startswith("Bearer ") else None
 
     def _basic_user(self):
+        """(user, 0) when signed in, (None, 0) to ask for a password, (None, seconds) when
+        rate limited. Only a wrong password counts; no header at all is the browser's first try."""
         h = self.headers.get("Authorization", "")
         if not h.startswith("Basic "):
-            return None
+            return None, 0
         try:
-            user, _, password = base64.b64decode(h[6:]).decode().partition(":")
+            username, _, password = base64.b64decode(h[6:]).decode().partition(":")
         except (ValueError, UnicodeDecodeError):
-            return None
-        return self.server.auth.check_password(user, password)
+            username, password = None, None
+        return self._checked_login(username, password)
+
+    def _checked_login(self, username, password):
+        """check_password behind the login rate limit: (user or None, retry_after)."""
+        limit, ip = self.server.limits.login, self._client_ip()
+        wait = limit.retry_after(ip, username)
+        if wait:
+            return None, wait
+        user = self.server.auth.check_password(username, password) if username is not None else None
+        if user is None:
+            limit.record(ip, username)
+        return user, 0
 
     def _need_basic(self):
         self._send(401, b"Sign in required", "text/plain",
@@ -163,11 +191,19 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/auth/v1/authorize" and method == "POST":
             b = self._json_body()
+            username = b.get("username") if isinstance(b.get("username"), str) else None
+            limit, ip = self.server.limits.login, self._client_ip()
+            wait = limit.retry_after(ip, username)
+            if wait:
+                return self._too_many(wait)
             try:
-                code = auth.authorize(b.get("username"), b.get("password"), b.get("code_challenge"),
+                code = auth.authorize(username, b.get("password"), b.get("code_challenge"),
                                       b.get("code_challenge_method", "S256"))
             except AuthError as e:
-                return self._error(401 if e.code == "invalid_credentials" else 400, e.code, e.message)
+                if e.code == "invalid_credentials":
+                    limit.record(ip, username)
+                    return self._error(401, e.code, e.message)
+                return self._error(400, e.code, e.message)
             return self._json(200, {"code": code})
 
         if path == "/auth/v1/token" and method == "POST":
@@ -220,7 +256,10 @@ class Handler(BaseHTTPRequestHandler):
         return {k: v[-1] for k, v in parse_qs(self._body().decode("utf-8", "replace")).items()}
 
     def _ui(self, method, path, query):
-        if self._basic_user() is None:
+        user, wait = self._basic_user()
+        if wait:
+            return self._too_many(wait, as_json=False)
+        if user is None:
             return self._need_basic()
         store, system, themes = self.server.store, self.server.system, self.server.themes
         imported = themes.for_page()
@@ -285,9 +324,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(303, b"", "text/plain", {"Location": f"/themes?use={r['id']}"})
 
 
-def serve(host, port, store, auth, profiles_dir=None, system=None, themes_dir=None):
+def serve(host, port, store, auth, profiles_dir=None, system=None, themes_dir=None, trusted_proxies=0):
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(message)s")
-    httpd = make_server((host, port), store, auth, profiles_dir, system, themes_dir)
+    httpd = make_server((host, port), store, auth, profiles_dir, system, themes_dir, trusted_proxies)
     n = len(httpd.system) if httpd.system else 0
     log.info("orca-config-cloud server on %s:%d (store %s, %d system presets)", host, port, store.repo_dir, n)
     try:
