@@ -558,6 +558,7 @@ vX.Y.Z.
   | `ORCA_CLOUD_MIRROR` | unset | e.g. `ssh://git@nas/srv/git/orca-presets.git` |
   | `ORCA_CLOUD_MIRROR_SSH_KEY` | unset | mounted private key |
   | `ORCA_CLOUD_MIRROR_KNOWN_HOSTS` | unset | mounted known_hosts with the NAS host key |
+  | `ORCA_CLOUD_TRUSTED_PROXIES` | unset (0) | proxy hops in front of the server (gateway, Caddy); client IP for rate limits comes from `X-Forwarded-For` |
 
   Mount the key from a Secret with `defaultMode: 0440` and `fsGroup: 10001`. The files are then
   owned by root and readable by group 10001. ssh accepts that. It refuses a key that the
@@ -584,7 +585,15 @@ Security notes:
 - Cross-site form posts are refused.
 - Theme import makes the server fetch from the extension registries (section 7, Themes), so
   it needs outbound HTTPS to them.
-- There is no rate limit on password attempts yet.
+- Wrong passwords are rate limited, in memory (one replica; counts reset on restart). The
+  limit covers OrcaSlicer's login and the web UI's Basic auth together. Only failures count,
+  so a signed-in browser is never throttled.
+  - 10 failures per client IP per 15 minutes, and 50 per account per hour from any IP.
+  - Over the limit, the server answers 429 with `Retry-After`, even for the right password.
+    The answer is the same for every username, known or not.
+  - Behind a proxy, set `ORCA_CLOUD_TRUSTED_PROXIES` to the number of proxy hops. The client
+    IP then comes from `X-Forwarded-For`. Unset, every client shares the proxy's address, and
+    `X-Forwarded-For` is ignored, so it cannot be forged.
 
 ### Not yet done
 - (Done: AC5 passed on 2026-12-06. A real OrcaSlicer 2.5.3, run on a copy of the owner's config,
