@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .cloudstore import new_user_id
+from .passwords import PasswordStore
 
 ACCESS_TTL = 3600
 CODE_TTL = 300
@@ -99,12 +100,14 @@ class AuthError(Exception):
 
 
 class Auth:
-    def __init__(self, users, secret: bytes, state_file, clock=time.time):
+    def __init__(self, users, secret: bytes, state_file, clock=time.time, passwords_file=None):
         self.users = {u.username: u for u in users}
         self.by_id = {u.id: u for u in users}
         self.secret = secret
         self.state_file = Path(state_file)
         self.clock = clock
+        # Changed passwords (#24): next to the state file unless given.
+        self.passwords = PasswordStore(passwords_file or self.state_file.with_name("passwords.json"), clock=clock)
         self._lock = threading.Lock()
         self._codes = {}  # code -> {user_id, challenge, expires}
         self._refresh = self._load_state()  # sha256(token) -> {user_id, expires, successor?, rotated_at?}
@@ -132,10 +135,15 @@ class Auth:
         return hashlib.sha256(token.encode()).hexdigest()
 
     # -- users ------------------------------------------------------------------------------
+    def current_hash(self, user: User) -> str:
+        """The hash a login is checked against: a live passwords.json entry, else users.json."""
+        entry = self.passwords.entry(user)
+        return entry["password_hash"] if entry else user.password_hash
+
     def check_password(self, username: str, password: str):
         user = self.users.get(username)
         # Hash even for an unknown user, so timing does not tell which names exist.
-        encoded = user.password_hash if user else dummy_hash()
+        encoded = self.current_hash(user) if user else dummy_hash()
         ok = verify_password(password or "", encoded)
         return user if (user and ok) else None
 
@@ -224,6 +232,16 @@ class Auth:
             entry["expires"] = min(entry["expires"], now + REUSE_GRACE + 1)
             self._save_state()
             return self._session(user, successor)
+
+    def set_password(self, username: str, password: str, iterations: int = PBKDF2_ITERATIONS):
+        """Give a users.json user a new password (in passwords.json) and sign them out everywhere."""
+        user = self.users.get(username)
+        if user is None:
+            raise KeyError(username)
+        encoded = hash_password(password, iterations)
+        with self._lock:
+            self.passwords.set(user, encoded, self.users.values())
+        self.logout(user)
 
     def logout(self, user: User):
         with self._lock:
