@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from orca_config_cloud import cli
-from orca_config_cloud.auth import verify_password
+from orca_config_cloud.auth import Auth, hash_password, verify_password
 
 
 class ServerCliTest(unittest.TestCase):
@@ -52,6 +52,78 @@ class ServerCliTest(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertEqual(out.getvalue(), "")
         self.assertIn("do not match", err.getvalue())
+
+    # -- set-password (#24) -----------------------------------------------------------------
+    def users_file(self):
+        f = self.tmp / "users.json"
+        f.write_text(json.dumps({"users": [{"username": "alice",
+                                            "password_hash": hash_password("old", iterations=1000)}]}))
+        return f
+
+    def set_password(self, *extra, stdin=None, prompts=None):
+        argv = ["set-password", *extra]
+        err = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(stdin or "")), \
+                mock.patch("getpass.getpass", side_effect=prompts or []) as gp, \
+                redirect_stdout(io.StringIO()), redirect_stderr(err):
+            rc = cli.main(argv)
+        return rc, gp, err.getvalue()
+
+    def login_works(self, users, password):
+        a = Auth(cli.load_users(users), b"k" * 32, self.tmp / "state" / "auth-state.json")
+        return a.check_password("alice", password) is not None
+
+    def test_set_password_from_stdin_writes_the_state_dir(self):
+        users = self.users_file()
+        rc, gp, _ = self.set_password("alice", "--users", str(users), "--state-dir", str(self.tmp / "state"),
+                                      "--stdin", stdin="new pw\n")
+        self.assertEqual(rc, 0)
+        gp.assert_not_called()
+        self.assertTrue(self.login_works(users, "new pw"))
+        self.assertFalse(self.login_works(users, "old"))
+        mode = stat.S_IMODE((self.tmp / "state" / "passwords.json").stat().st_mode)
+        self.assertEqual(mode, 0o600)
+
+    def test_set_password_prompts_twice(self):
+        users = self.users_file()
+        rc, gp, _ = self.set_password("alice", "--users", str(users), "--state-dir", str(self.tmp / "state"),
+                                      prompts=["new pw", "new pw"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(gp.call_count, 2)
+        self.assertTrue(self.login_works(users, "new pw"))
+
+    def test_set_password_prompt_mismatch_changes_nothing(self):
+        users = self.users_file()
+        rc, _, err = self.set_password("alice", "--users", str(users), "--state-dir", str(self.tmp / "state"),
+                                       prompts=["new pw", "new pq"])
+        self.assertEqual(rc, 2)
+        self.assertIn("do not match", err)
+        self.assertFalse((self.tmp / "state" / "passwords.json").exists())
+
+    def test_set_password_refuses_an_unknown_user_before_asking(self):
+        users = self.users_file()
+        rc, gp, err = self.set_password("mallory", "--users", str(users), "--state-dir", str(self.tmp / "state"),
+                                        prompts=["x", "x"])
+        self.assertEqual(rc, 2)
+        self.assertIn("mallory", err)
+        gp.assert_not_called()
+        self.assertFalse((self.tmp / "state" / "passwords.json").exists())
+
+    def test_set_password_refuses_an_empty_password(self):
+        users = self.users_file()
+        rc, _, _ = self.set_password("alice", "--users", str(users), "--state-dir", str(self.tmp / "state"),
+                                     "--stdin", stdin="\n")
+        self.assertEqual(rc, 2)
+        self.assertFalse((self.tmp / "state" / "passwords.json").exists())
+
+    def test_set_password_finds_users_and_state_dir_in_the_environment(self):
+        # In the container (kubectl exec / docker compose exec) only the user name is typed.
+        users = self.users_file()
+        env = {"ORCA_CLOUD_USERS": str(users), "ORCA_CLOUD_STATE_DIR": str(self.tmp / "state")}
+        with mock.patch.dict("os.environ", env):
+            rc, _, _ = self.set_password("alice", "--stdin", stdin="new pw\n")
+        self.assertEqual(rc, 0)
+        self.assertTrue(self.login_works(users, "new pw"))
 
     def test_serve_keeps_imported_themes_in_the_state_dir_not_the_store(self):
         users = self.tmp / "users.json"
