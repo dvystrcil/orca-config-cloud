@@ -23,6 +23,31 @@ class PasswordTest(unittest.TestCase):
         self.assertNotIn("s3cret", h)
 
 
+class UnknownUserTimingTest(unittest.TestCase):
+    """An unknown user must cost the same PBKDF2 work as a real one (#27)."""
+
+    def test_unknown_user_dummy_hash_uses_real_iterations(self):
+        from orca_config_cloud import auth
+        algo, iterations, _salt, _dk = auth.dummy_hash().split("$")
+        self.assertEqual(algo, "pbkdf2_sha256")
+        self.assertEqual(int(iterations), auth.PBKDF2_ITERATIONS)
+
+    def test_unknown_user_dummy_hash_is_built_once_per_process(self):
+        from orca_config_cloud import auth
+        self.assertIs(auth.dummy_hash(), auth.dummy_hash())
+
+    def test_unknown_user_returns_none_after_verifying_the_dummy(self):
+        import tempfile
+        from unittest import mock
+        from orca_config_cloud import auth
+        with tempfile.TemporaryDirectory() as d:
+            a = Auth([User("someone", hash_password("pw", iterations=1000))], b"k" * 32,
+                     f"{d}/state.json")
+            with mock.patch.object(auth, "verify_password", wraps=auth.verify_password) as spy:
+                self.assertIsNone(a.check_password("nobody", "pw"))
+            spy.assert_called_once_with("pw", auth.dummy_hash())
+
+
 class AuthFlowTest(ServerCase, unittest.TestCase):
     def test_pkce_login_returns_a_gotrue_session(self):
         s = self.login_session()
