@@ -184,7 +184,14 @@ def _serve(args) -> int:
 def _hash_password(args) -> int:
     from .auth import hash_password
 
-    pw = sys.stdin.readline().rstrip("\n") if args.stdin else getpass.getpass("Password: ")
+    if args.stdin:
+        pw = sys.stdin.readline().rstrip("\n")
+    else:
+        # Ask twice: a typo here gives a hash for a password nobody knows (#25).
+        pw = getpass.getpass("Password: ")
+        if getpass.getpass("Password again: ") != pw:
+            print("the passwords do not match; no hash was printed", file=sys.stderr)
+            return 2
     if not pw:
         print("empty password", file=sys.stderr)
         return 2

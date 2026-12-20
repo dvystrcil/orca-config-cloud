@@ -469,7 +469,7 @@ as such.
 
 ### Running it
 
-    python3 -m orca_config_cloud hash-password            # prompts; prints a pbkdf2 hash
+    python3 -m orca_config_cloud hash-password            # prompts twice; prints a pbkdf2 hash
     cat > users.json <<'JSON'
     {"users": [{"username": "me", "password_hash": "<the hash>", "display_name": "Me"}]}
     JSON
@@ -631,7 +631,7 @@ and ports 80 and 443 open to the internet for the certificate.
        git clone https://github.com/dvystrcil/orca-config-cloud.git
        cd orca-config-cloud/contrib/compose
 
-2. Make the users file. Run `hash-password` once per user; it asks for the password and prints a hash:
+2. Make the users file. Run `hash-password` once per user; it asks for the password twice and prints a hash:
 
        cp users.json.example users.json
        docker compose run --rm orca-config-cloud hash-password

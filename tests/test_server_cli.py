@@ -27,6 +27,32 @@ class ServerCliTest(unittest.TestCase):
             self.assertEqual(cli.main(["hash-password", "--stdin"]), 0)
         self.assertTrue(verify_password("s3cret", out.getvalue().strip()))
 
+    def test_hash_password_stdin_reads_one_line_and_does_not_prompt(self):
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO("s3cret\n")), mock.patch("getpass.getpass") as gp, \
+                redirect_stdout(out):
+            self.assertEqual(cli.main(["hash-password", "--stdin"]), 0)
+        gp.assert_not_called()
+        self.assertTrue(verify_password("s3cret", out.getvalue().strip()))
+
+    def test_hash_password_prompt_asks_twice_and_prints_a_hash_when_they_match(self):
+        out = io.StringIO()
+        with mock.patch("getpass.getpass", side_effect=["s3cret", "s3cret"]) as gp, redirect_stdout(out):
+            self.assertEqual(cli.main(["hash-password"]), 0)
+        self.assertEqual([c.args[0] for c in gp.call_args_list], ["Password: ", "Password again: "])
+        h = out.getvalue().strip()
+        self.assertTrue(h.startswith("pbkdf2_sha256$"))
+        self.assertTrue(verify_password("s3cret", h))
+
+    def test_hash_password_prompt_mismatch_prints_no_hash_and_fails(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("getpass.getpass", side_effect=["s3cret", "s3cert"]), redirect_stdout(out), \
+                redirect_stderr(err):
+            rc = cli.main(["hash-password"])
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("do not match", err.getvalue())
+
     def test_serve_keeps_imported_themes_in_the_state_dir_not_the_store(self):
         users = self.tmp / "users.json"
         users.write_text(json.dumps({"users": [{"username": "a", "password_hash": "pbkdf2_sha256$1$x$y"}]}))
