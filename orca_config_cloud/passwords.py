@@ -14,10 +14,15 @@ users.json, are dropped on the next write. The file never adds a user.
 
 Readers re-read the file when it changes on disk, so a `set-password` run in another process
 (kubectl exec, docker compose exec) takes effect without a restart.
+
+Two processes write it (the server, for a reset by email, and `set-password`), so a write holds
+an flock on `passwords.json.lock` and re-reads the file inside it: neither drops the other's entry.
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -87,13 +92,27 @@ class PasswordStore:
         known = {u.username: u for u in users}
         if known.get(user.username) != user:
             raise KeyError(user.username)
-        keep = {name: e for name, e in self._current().items()
-                if name in known and e["base"] == base_of(known[name].password_hash)}
-        entry = {"password_hash": password_hash, "set_at": int(self.clock()),
-                 "base": base_of(user.password_hash)}
-        keep[user.username] = entry
-        self._write(keep)
+        with self._file_lock():
+            with self._lock:
+                self._seen = None  # read what is on disk now, under the lock
+            keep = {name: e for name, e in self._current().items()
+                    if name in known and e["base"] == base_of(known[name].password_hash)}
+            entry = {"password_hash": password_hash, "set_at": int(self.clock()),
+                     "base": base_of(user.password_hash)}
+            keep[user.username] = entry
+            self._write(keep)
         return entry
+
+    @contextlib.contextmanager
+    def _file_lock(self):
+        """An exclusive flock on <file>.lock, shared with writers in other processes."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path.with_name(self.path.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)  # closing drops the lock
 
     def _write(self, users: dict):
         # The same way Auth._save_state writes: a private temp file, then an atomic rename.

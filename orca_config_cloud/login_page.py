@@ -28,6 +28,7 @@ button{background:#0b6e4f;color:#fff;border:0;border-radius:4px;cursor:pointer}b
   <input id="u" autocomplete="username" placeholder="Username" required>
   <input id="p" type="password" autocomplete="current-password" placeholder="Password" required>
   <button id="b" disabled>Sign in</button>
+  <!--forgot-->
   <div id="msg"></div>
 </form>
 <script>
@@ -57,3 +58,10 @@ document.getElementById('f').addEventListener('submit', async ev => {
 </script>
 </body></html>
 """
+
+FORGOT_LINK = '<a href="/forgot" style="color:#0b6e4f;font-size:13px">Forgot password?</a>'
+
+
+def login_html(forgot: bool) -> bytes:
+    """The page, with a "Forgot password?" link under Sign in when reset by email is on (#24)."""
+    return LOGIN_HTML.replace("<!--forgot-->", FORGOT_LINK if forgot else "").encode()

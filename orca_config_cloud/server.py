@@ -7,6 +7,7 @@ API (OrcaSlicer v2.5.3 client): /api/v1/health, /api/v1/sync/{pull,push,force-pu
 /auth/v1/{token,logout}, /orcaslicer-login; /api/v1/subscriptions, /api/v1/plugins/*,
 /api/v1/printers answer an empty list. Web UI (HTTP Basic auth, same users): /, /preset,
 /diff, /revert, /ui/api/history, /themes, /themes/import, /themes/delete.
+Password reset by email (only with a mail sender configured; 404 otherwise): /forgot, /reset.
 """
 
 from __future__ import annotations
@@ -20,11 +21,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from . import web
-from .auth import AuthError
+from . import reset_pages
+from .auth import RESET_TTL, AuthError
 from .cloudstore import BadRequest, is_uuid
-from .login_page import LOGIN_HTML
+from .login_page import login_html
 from .overrides import SystemProfiles
 from .ratelimit import RateLimits, client_ip
+from .resetmail import ResetMailer
 from .themeimport import ThemeImportError, ThemeStore
 
 MAX_BODY = 2 * 1024 * 1024  # the client refuses anything over 1 MB itself
@@ -37,19 +40,28 @@ EMPTY_LIST_PATHS = ("/api/v1/subscriptions", "/api/v1/plugins/subscriptions", "/
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, store, auth, system=None, themes=None, trusted_proxies=0):
+    def __init__(self, addr, store, auth, system=None, themes=None, trusted_proxies=0, mail_sender=None,
+                 public_url=None):
         super().__init__(addr, Handler)
         self.store, self.auth, self.system = store, auth, system
         self.themes = themes or ThemeStore(None)
         self.limits = RateLimits(clock=auth.clock)
         self.trusted_proxies = trusted_proxies  # proxy hops whose X-Forwarded-For entries are believed
+        # Password reset by email (#24): None = off (no links, /forgot and /reset are 404).
+        self.reset_mail = None
+        if mail_sender is not None:
+            if not public_url:
+                raise ValueError("a mail sender needs public_url for the reset link")
+            self.reset_mail = ResetMailer(auth, mail_sender, public_url, RESET_TTL // 60)
 
 
-def make_server(addr, store, auth, profiles_dir=None, system=None, themes_dir=None, trusted_proxies=0) -> Server:
-    """themes_dir: where imported web UI themes are kept (under the state dir, never the store)"""
+def make_server(addr, store, auth, profiles_dir=None, system=None, themes_dir=None, trusted_proxies=0,
+                mail_sender=None, public_url=None) -> Server:
+    """themes_dir: where imported web UI themes are kept (under the state dir, never the store).
+    mail_sender + public_url turn on password reset by email."""
     if system is None and profiles_dir:
         system = SystemProfiles(profiles_dir, require=True)
-    return Server(addr, store, auth, system, ThemeStore(themes_dir), trusted_proxies)
+    return Server(addr, store, auth, system, ThemeStore(themes_dir), trusted_proxies, mail_sender, public_url)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -77,11 +89,13 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, status, obj):
         self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
-    def _html(self, body: bytes, status=200):
+    def _html(self, body: bytes, status=200, headers=None):
+        if self.server.reset_mail is not None:
+            body = body.replace(web.FOOTER_SLOT, web.FORGOT_FOOTER, 1)
         self._send(status, body, "text/html; charset=utf-8",
                    {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
                     "script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'",
-                    "X-Frame-Options": "DENY"})
+                    "X-Frame-Options": "DENY", **(headers or {})})
 
     def _error(self, status, code, message, headers=None):
         body = json.dumps({"error_code": code, "msg": message, "status": "failed"}).encode()
@@ -140,7 +154,8 @@ class Handler(BaseHTTPRequestHandler):
         return user, 0
 
     def _need_basic(self):
-        self._send(401, b"Sign in required", "text/plain",
+        # The browser shows this page when the user cancels its password prompt.
+        self._html(reset_pages.sign_in_required_page(forgot=self.server.reset_mail is not None), 401,
                    {"WWW-Authenticate": 'Basic realm="orca-config-cloud", charset="UTF-8"'})
 
     def _same_origin(self) -> bool:
@@ -170,7 +185,9 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/") or path.startswith("/auth/"):
                 self._api(method, path, query)
             elif path == "/orcaslicer-login" and method == "GET":
-                self._send(200, LOGIN_HTML.encode(), "text/html; charset=utf-8")
+                self._send(200, login_html(forgot=self.server.reset_mail is not None), "text/html; charset=utf-8")
+            elif path in ("/forgot", "/reset"):
+                self._reset_flow(method, path, query)
             else:
                 self._ui(method, path, query)
         except BadRequest as e:
@@ -251,6 +268,53 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"data": []})
         return self._error(404, "not_found", "not implemented by orca-config-cloud")
 
+    # -- password reset by email (#24) ------------------------------------------------------
+    def _reset_html(self, body: bytes, status=200):
+        # The reset link carries its token in the URL: never send it on as a Referer.
+        self._html(body, status, {"Referrer-Policy": "no-referrer"})
+
+    def _reset_flow(self, method, path, query):
+        mailer = self.server.reset_mail
+        if mailer is None:
+            return self._error(404, "not_found", "password reset by email is not configured")
+        if method == "GET" and path == "/forgot":
+            return self._reset_html(reset_pages.forgot_page(query.get("from") == "web"))
+        if method == "POST" and path == "/forgot":
+            if not self._same_origin():
+                return self._error(403, "forbidden", "cross-site request refused")
+            form = self._form()
+            username = form.get("username", "")
+            wait = self.server.limits.forgot.attempt(self._client_ip(), username)
+            if wait:
+                return self._too_many(wait, as_json=False)
+            mailer.request(username)  # lookup and mail off this thread: the same answer, the same time
+            return self._reset_html(reset_pages.forgot_sent_page(form.get("from") == "web"))
+        if method == "GET" and path == "/reset":
+            token = query.get("token", "")
+            if not self.server.auth.reset_token_valid(token):
+                return self._reset_html(reset_pages.reset_failed_page(
+                    "This link has expired or was already used."), 400)
+            return self._reset_html(reset_pages.reset_page(token))
+        if method == "POST" and path == "/reset":
+            if not self._same_origin():
+                return self._error(403, "forbidden", "cross-site request refused")
+            wait = self.server.limits.reset.attempt(self._client_ip())
+            if wait:
+                return self._too_many(wait, as_json=False)
+            form = self._form()
+            token, p1, p2 = form.get("token", ""), form.get("password", ""), form.get("password2", "")
+            auth = self.server.auth
+            was_valid = auth.reset_token_valid(token)
+            # Spent on this POST whatever happens; a mismatch sets no password ("" is refused).
+            user = auth.reset_password(token, p1 if p1 == p2 else "")
+            if user is not None:
+                log.info("password reset by email done")
+                return self._reset_html(reset_pages.reset_done_page())
+            reason = ("The two passwords did not match, or were empty. The link works once: ask for a new one."
+                      if was_valid else "This link has expired or was already used.")
+            return self._reset_html(reset_pages.reset_failed_page(reason), 400)
+        return self._error(404, "not_found", "not found")
+
     # -- web UI -----------------------------------------------------------------------------
     def _form(self):
         return {k: v[-1] for k, v in parse_qs(self._body().decode("utf-8", "replace")).items()}
@@ -324,9 +388,11 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(303, b"", "text/plain", {"Location": f"/themes?use={r['id']}"})
 
 
-def serve(host, port, store, auth, profiles_dir=None, system=None, themes_dir=None, trusted_proxies=0):
+def serve(host, port, store, auth, profiles_dir=None, system=None, themes_dir=None, trusted_proxies=0,
+          mail_sender=None, public_url=None):
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(message)s")
-    httpd = make_server((host, port), store, auth, profiles_dir, system, themes_dir, trusted_proxies)
+    httpd = make_server((host, port), store, auth, profiles_dir, system, themes_dir, trusted_proxies,
+                        mail_sender, public_url)
     n = len(httpd.system) if httpd.system else 0
     log.info("orca-config-cloud server on %s:%d (store %s, %d system presets)", host, port, store.repo_dir, n)
     try:

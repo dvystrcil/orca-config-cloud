@@ -12,6 +12,9 @@ OrcaSlicer v2.5.3 expects Supabase GoTrue (OrcaCloudServiceAgent.cpp):
 Here users are a fixed list from the server config, passwords are PBKDF2 hashes, access
 tokens are HS256 JWTs, and refresh tokens are random strings kept in a small state file so a
 restart does not sign everyone out.
+
+Password-reset tokens (#24) live in the same state file, under "reset_tokens": only their
+sha256, 30 minutes, one per user, spent on first use.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ REFRESH_TTL = 90 * 24 * 3600
 # window the second one gets the same successor instead of a rejection.
 REUSE_GRACE = 60
 PBKDF2_ITERATIONS = 600_000
+RESET_TTL = 30 * 60  # a password-reset link lives this long
 
 
 def _b64(data: bytes) -> str:
@@ -87,7 +91,7 @@ class User:
     username: str
     password_hash: str
     display_name: str = ""
-    email: str = ""  # optional, set by the admin in users.json; for reset mail (#24), unused yet
+    email: str = ""  # optional, set by the admin in users.json; where a reset link is mailed (#24)
 
     @property
     def id(self) -> str:
@@ -111,28 +115,31 @@ class Auth:
         self.passwords = PasswordStore(passwords_file or self.state_file.with_name("passwords.json"), clock=clock)
         self._lock = threading.Lock()
         self._codes = {}  # code -> {user_id, challenge, expires}
-        self._refresh = self._load_state()  # sha256(token) -> {user_id, expires, successor?, rotated_at?}
+        state = self._load_state()
+        self._refresh = state.get("refresh_tokens", {})  # sha256(token) -> {user_id, expires, successor?, rotated_at?}
+        self._reset = state.get("reset_tokens", {})  # sha256(token) -> {user_id, issued, expires}
 
     # -- state file -------------------------------------------------------------------------
     def _load_state(self) -> dict:
         try:
-            return json.loads(self.state_file.read_text())["refresh_tokens"]
-        except (FileNotFoundError, KeyError, ValueError):
+            state = json.loads(self.state_file.read_text())
+        except (FileNotFoundError, ValueError):
             return {}
+        return {k: v for k, v in state.items() if isinstance(v, dict)} if isinstance(state, dict) else {}
 
     def _save_state(self):
         now = self.clock()
-        live = {k: v for k, v in self._refresh.items() if v["expires"] > now and not self._revoked(v)}
-        self._refresh = live
+        self._refresh = {k: v for k, v in self._refresh.items() if v["expires"] > now and not self._revoked(v)}
+        self._reset = {k: v for k, v in self._reset.items() if v["expires"] > now and not self._revoked(v)}
         tmp = self.state_file.with_suffix(".tmp")
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
-            json.dump({"refresh_tokens": live}, f)
+            json.dump({"refresh_tokens": self._refresh, "reset_tokens": self._reset}, f)
         os.replace(tmp, self.state_file)
 
     def _revoked(self, entry) -> bool:
-        """A refresh token issued before its user's last password change (#24)."""
+        """A refresh or reset token issued before its user's last password change (#24)."""
         user = self.by_id.get(entry["user_id"])
         set_at = self.passwords.set_at(user.username) if user else None
         # Entries from before #24 have no "issued"; every new one lives exactly REFRESH_TTL.
@@ -257,7 +264,50 @@ class Auth:
         encoded = hash_password(password, iterations)
         with self._lock:
             self.passwords.set(user, encoded, self.users.values())
+            self._reset = {k: v for k, v in self._reset.items() if v["user_id"] != user.id}
         self.logout(user)
+
+    # -- password reset by email (#24) ------------------------------------------------------
+    def create_reset_token(self, username):
+        """(User, token) for a user with an email address, replacing any earlier token of
+        theirs; None for an unknown user or one without email. Only sha256(token) is kept."""
+        user = self.users.get(username) if isinstance(username, str) else None
+        if user is None or not user.email:
+            return None
+        token = secrets.token_urlsafe(32)
+        now = self.clock()
+        with self._lock:
+            self._reset = {k: v for k, v in self._reset.items() if v["user_id"] != user.id}
+            self._reset[self._key(token)] = {"user_id": user.id, "issued": now, "expires": now + RESET_TTL}
+            self._save_state()
+        return user, token
+
+    def _live_reset(self, entry):
+        if entry is None or entry["expires"] <= self.clock() or self._revoked(entry):
+            return None
+        return self.by_id.get(entry["user_id"])
+
+    def reset_token_valid(self, token) -> bool:
+        """Whether a reset link still works. Spends nothing."""
+        if not isinstance(token, str):
+            return False
+        with self._lock:
+            return self._live_reset(self._reset.get(self._key(token))) is not None
+
+    def reset_password(self, token, password: str, iterations: int = PBKDF2_ITERATIONS):
+        """Spend a reset token (right or wrong, it is gone) and set the new password. The User,
+        or None if the token is unknown, used, expired or older than a later password change."""
+        if not isinstance(token, str):
+            return None
+        with self._lock:
+            entry = self._reset.pop(self._key(token), None)
+            if entry is not None:
+                self._save_state()
+            user = self._live_reset(entry)
+        if user is None or not password:
+            return None
+        self.set_password(user.username, password, iterations)
+        return user
 
     def logout(self, user: User):
         with self._lock:

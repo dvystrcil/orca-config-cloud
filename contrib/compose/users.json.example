@@ -1,3 +1,4 @@
 {"users": [
-  {"username": "me", "password_hash": "<output of hash-password>", "display_name": "Me"}
+  {"username": "me", "password_hash": "<output of hash-password>", "display_name": "Me",
+   "email": "me@example.com"}
 ]}

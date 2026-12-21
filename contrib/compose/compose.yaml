@@ -40,9 +40,20 @@ services:
       # ORCA_CLOUD_MIRROR: ssh://git@nas.example.com/srv/git/orca-presets.git
       # ORCA_CLOUD_MIRROR_SSH_KEY: /run/secrets/mirror_key
       # ORCA_CLOUD_MIRROR_KNOWN_HOSTS: /run/secrets/mirror_known_hosts
+      # Optional: "Forgot password?" by email (README section 8). Without ORCA_CLOUD_SMTP_HOST it is
+      # off and the links are hidden. Users need an "email" in users.json. The password file must be
+      # readable by uid 10001: `sudo chown 10001:10001 smtp_password && chmod 0400 smtp_password`.
+      # ORCA_CLOUD_SMTP_HOST: smtp.example.com
+      # ORCA_CLOUD_SMTP_PORT: 587  # 587 = STARTTLS, 465 = implicit TLS
+      # ORCA_CLOUD_SMTP_USER: orca@example.com
+      # ORCA_CLOUD_SMTP_PASSWORD_FILE: /run/secrets/smtp_password
+      # ORCA_CLOUD_MAIL_FROM: orca@example.com
+      # ORCA_CLOUD_PUBLIC_URL: https://orca.example.com  # the reset link starts with this
+      # ORCA_CLOUD_TRUSTED_PROXIES: 1  # with Caddy in front: rate limits see the client, not Caddy
     # secrets:
       # - mirror_key
       # - mirror_known_hosts
+      # - smtp_password
     ports:
       # Localhost only: plain HTTP is for a quick check and for a reverse proxy on this host.
       - "127.0.0.1:8080:8080"
@@ -84,3 +95,5 @@ volumes:
     # file: ./mirror_key
   # mirror_known_hosts:
     # file: ./mirror_known_hosts
+  # smtp_password:
+    # file: ./smtp_password

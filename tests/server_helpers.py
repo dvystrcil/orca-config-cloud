@@ -18,6 +18,21 @@ from orca_config_cloud.server import make_server
 
 USERNAME = "owner"
 PASSWORD = "correct horse battery staple"
+EMAIL = "owner@example.com"
+PUBLIC_URL = "https://orca.example.com"
+
+
+class FakeSender:
+    """Stands in for the SMTP sender: keeps every mail instead of sending it."""
+
+    def __init__(self):
+        self.sent = []  # (to, subject, text)
+        self.fail = None  # an exception to raise instead
+
+    def send(self, to, subject, text):
+        if self.fail:
+            raise self.fail
+        self.sent.append((to, subject, text))
 
 
 class FakeClock:
@@ -38,6 +53,7 @@ class ServerCase:
     """Mixin: setUp starts a server, tearDown stops it. Use with unittest.TestCase."""
 
     profiles_dir = None  # a system profiles dir for the overrides view, or None
+    reset_by_email = False  # True: serve with a FakeSender (self.mail) and PUBLIC_URL
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -45,11 +61,14 @@ class ServerCase:
         self.clock = FakeClock()
         self.store = ProfileStore(tmp / "store.git", clock=self.clock)
         user = User(username=USERNAME, password_hash=hash_password(PASSWORD, iterations=1000),
-                    display_name="The Owner")
-        self.auth = Auth([user], secret=b"x" * 32, state_file=tmp / "auth-state.json", clock=self.clock)
+                    display_name="The Owner", email=EMAIL)
+        nomail = User(username="nomail", password_hash=hash_password(PASSWORD, iterations=1000))
+        self.auth = Auth([user, nomail], secret=b"x" * 32, state_file=tmp / "auth-state.json", clock=self.clock)
+        self.mail = FakeSender() if self.reset_by_email else None
         self.themes_dir = tmp / "state" / "themes"  # imported web UI themes: the state dir, not the store
         self.httpd = make_server(("127.0.0.1", 0), self.store, self.auth, profiles_dir=self.profiles_dir,
-                                 themes_dir=self.themes_dir)
+                                 themes_dir=self.themes_dir, mail_sender=self.mail,
+                                 public_url=PUBLIC_URL if self.mail else None)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self._thread.start()

@@ -82,6 +82,32 @@ class PasswordStoreTest(unittest.TestCase):
         self.assertEqual(mode, 0o600)
         self.assertFalse((self.tmp / "passwords.tmp").exists())
 
+    def test_set_holds_a_cross_process_lock_while_it_writes(self):
+        # Two writers: the server (a reset) and `set-password` in another process.
+        import fcntl
+        import threading
+        a = self.auth([user()])
+        lock = open(self.tmp / "passwords.json.lock", "a+")  # another open file = another process for flock
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        done = threading.Event()
+        t = threading.Thread(target=lambda: (a.set_password("alice", NEW, iterations=1000), done.set()))
+        t.start()
+        self.assertFalse(done.wait(0.5), "set() wrote while another process held the lock")
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+        self.assertTrue(done.wait(5))
+        t.join()
+        self.assertIsNotNone(a.check_password("alice", NEW))
+
+    def test_set_rereads_inside_the_lock_so_no_write_is_lost(self):
+        users = [user(), user("bob")]
+        a, b = self.auth(users), self.auth(users)
+        a.check_password("alice", OLD)  # a has read the (empty) file
+        b.set_password("bob", NEW, iterations=1000)
+        a.set_password("alice", NEW, iterations=1000)
+        data = json.loads((self.tmp / "passwords.json").read_text())
+        self.assertEqual(sorted(data["users"]), ["alice", "bob"])
+
     def test_a_broken_file_is_ignored(self):
         (self.tmp / "passwords.json").write_text("{not json")
         a = self.auth([user()])

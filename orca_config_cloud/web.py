@@ -13,7 +13,7 @@ from .overrides import _split_serialized, compute_overrides
 
 CSS = """
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
-main{max-width:1100px;margin:0 auto;padding:24px}a{color:var(--accent)}h1{font-size:22px;margin:0 0 4px}
+main{max-width:1100px;margin:0 auto;padding:24px}footer{margin-top:32px;font-size:13px}a{color:var(--accent)}h1{font-size:22px;margin:0 0 4px}
 h2{font-size:16px;margin:28px 0 8px;text-transform:capitalize}.muted{color:var(--muted)}
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-weight:600;color:var(--muted);font-size:13px}td code,pre{font:13px ui-monospace,monospace;white-space:pre-wrap;word-break:break-all;margin:0}
@@ -45,6 +45,10 @@ REPO_LINK = """<a class="gh" href="https://github.com/dvystrcil/orca-config-clou
 </a>"""
 
 THEME_KEY = "orca-config-cloud.theme"
+
+# page() leaves this slot in every page; the server fills it when reset by email is on (#24).
+FOOTER_SLOT = b"<!--footer-->"
+FORGOT_FOOTER = b'<footer class="muted"><a href="/forgot?from=web">Forgot password?</a></footer>'
 
 
 def _vars(values: dict, ctype: str) -> str:
@@ -107,7 +111,7 @@ def page(title: str, body: str, imported=()) -> bytes:
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{escape(title)} · orca-config-cloud</title><style>{CSS}{theme_css(imported)}</style>
 <script>{_HEAD_SCRIPT % types}</script></head>
-<body><main><nav class="top"><a href="/">All presets</a>{_theme_ctl(imported)}{REPO_LINK}</nav>{body}</main>
+<body><main><nav class="top"><a href="/">All presets</a>{_theme_ctl(imported)}{REPO_LINK}</nav>{body}{FOOTER_SLOT.decode()}</main>
 <script>for(const t of document.querySelectorAll('time[datetime]'))t.textContent=new Date(t.dateTime).toLocaleString();</script>
 <script>{_BODY_SCRIPT % types}</script>
 </body></html>""".encode("utf-8")

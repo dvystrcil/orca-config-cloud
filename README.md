@@ -476,8 +476,9 @@ as such.
     python3 -m orca_config_cloud serve --listen 127.0.0.1:8080 --store /srv/orca/store.git \
         --users users.json --profiles-dir /srv/orca-v2.5.3/resources/profiles
 
-Each user can also have an optional `"email"`. Nothing uses it yet; it is for password reset by
-email (#24).
+Each user can also have an optional `"email"`. It is where a password-reset link goes, when
+reset by email is on (next sections but one). Only the admin sets it, in the users file; users
+can't change it themselves.
 
 Then, with OrcaSlicer closed, set these in `OrcaSlicer.conf` → `"app"`. Use the same base URL
 for all three: `orca_api_url`, `orca_auth_url` and `orca_cloud_url`. Also set
@@ -507,6 +508,64 @@ The users file is a read-only mounted secret, so the new hash goes to
 - The users file still wins when you change it. An entry counts only while `base` matches the
   user's current hash there. Put a new hash in the users file and restart: that is the forced
   reset, and the old entry is dropped on the next write.
+
+### Password reset by email (`--smtp-host`)
+
+    python3 -m orca_config_cloud serve ... --smtp-host smtp.example.com --smtp-port 587 \
+        --smtp-user orca@example.com --smtp-password-file /etc/orca/smtp-password \
+        --mail-from orca@example.com --public-url https://orca.example.com
+
+With `--smtp-host` set, users who have an `"email"` in the users file can reset a forgotten
+password themselves. Without it, reset by email is off: the links below are not shown,
+`/forgot` and `/reset` answer 404, and only the admin can reset (`set-password`). `serve` logs
+`password reset by email: on` or `off` at start.
+
+```mermaid
+sequenceDiagram
+  participant U as User (Orca WebView or browser)
+  participant S as orca-config-cloud
+  participant M as SMTP relay
+  U->>S: POST /forgot (username)
+  S-->>U: 200 "If that account has an email address, a link is on its way." (always)
+  S->>S: background thread: find user, store sha256(token), expires in 30 min
+  S->>M: PUBLIC_URL/reset?token=...
+  M-->>U: email
+  U->>S: GET /reset?token=...
+  S-->>U: form: new password, twice
+  U->>S: POST /reset (token, password x2)
+  S->>S: spend the token; write passwords.json; sign the user out everywhere
+  S-->>U: "Password changed. Sign in again in OrcaSlicer."
+```
+
+- **Where the links are:** "Forgot password?" under the Sign in button on `/orcaslicer-login`
+  (the page OrcaSlicer opens to log in), on the web UI's 401 page (the browser shows it when you
+  cancel its password prompt), and in every web UI page footer. `/forgot` asks for a username
+  only.
+- **The same answer for everyone:** `/forgot` always answers "If that account has an email
+  address, a link is on its way.", with the same status. That is true for a known user, an
+  unknown one, and one without an email. The lookup and the mail run on a background thread,
+  so the response time is the same too.
+- **The link** is `--public-url` + `/reset?token=...`. It is never built from the request's
+  `Host` header, which a client controls. The token is 32 random bytes. Only its sha256 is
+  stored, under `reset_tokens` in `<state-dir>/auth-state.json`, so it survives a restart.
+- **One use, 30 minutes.** The first POST to `/reset` spends the token, right or wrong. The page
+  checks that the two passwords match and are not empty before it sends, so a typo costs no
+  link. A new request replaces the user's older link. Any password change (a reset, or
+  `set-password` from another process) makes the user's links stop working.
+- **A reset is a password change** (previous section): the hash goes to `passwords.json`, and
+  every OrcaSlicer of that user signs in again. A later edit of the users file still wins.
+- **Pages:** `/reset` sends `Referrer-Policy: no-referrer`, so the token in its URL is never
+  sent on to another site. The request log never has query strings, so it has no tokens. Both
+  forms refuse cross-site posts.
+- **Mail:** standard-library `smtplib`. Port 465 is implicit TLS; any other port must offer
+  STARTTLS. The relay's certificate is checked. The password is read once at start from
+  `--smtp-password-file`, a mounted file; there is no setting for the value itself. A send
+  that fails is logged with its error type only: no address and no token. The user sees the
+  same answer as always.
+- **Rate limits** (next to the login limits, in "Security notes" below): `/forgot` 10 per IP per
+  hour and 3 per username per hour; `POST /reset` 10 per IP per 15 minutes.
+- `--smtp-host` without `--public-url` or `--mail-from`, an unreadable password file, or a
+  `--public-url` that is not `http(s)://host`, makes `serve` exit with status 2.
 
 ### Mirroring the store (`--mirror`)
 
@@ -559,6 +618,12 @@ vX.Y.Z.
   | `ORCA_CLOUD_MIRROR_SSH_KEY` | unset | mounted private key |
   | `ORCA_CLOUD_MIRROR_KNOWN_HOSTS` | unset | mounted known_hosts with the NAS host key |
   | `ORCA_CLOUD_TRUSTED_PROXIES` | unset (0) | proxy hops in front of the server (gateway, Caddy); client IP for rate limits comes from `X-Forwarded-For` |
+  | `ORCA_CLOUD_SMTP_HOST` | unset | SMTP relay for password-reset mail; unset = reset by email is off |
+  | `ORCA_CLOUD_SMTP_PORT` | `587` | 587 = STARTTLS, 465 = implicit TLS |
+  | `ORCA_CLOUD_SMTP_USER` | unset | SMTP login, if the relay needs one |
+  | `ORCA_CLOUD_SMTP_PASSWORD_FILE` | unset | a mounted file with the SMTP password; never the value in the environment |
+  | `ORCA_CLOUD_MAIL_FROM` | unset | `From:` of reset mail; required with `ORCA_CLOUD_SMTP_HOST` |
+  | `ORCA_CLOUD_PUBLIC_URL` | unset | e.g. `https://orca.example.com`; the reset link starts with it; required with `ORCA_CLOUD_SMTP_HOST` |
 
   Mount the key from a Secret with `defaultMode: 0440` and `fsGroup: 10001`. The files are then
   owned by root and readable by group 10001. ssh accepts that. It refuses a key that the
@@ -594,6 +659,9 @@ Security notes:
   - Behind a proxy, set `ORCA_CLOUD_TRUSTED_PROXIES` to the number of proxy hops. The client
     IP then comes from `X-Forwarded-For`. Unset, every client shares the proxy's address, and
     `X-Forwarded-For` is ignored, so it cannot be forged.
+- Password reset by email (when it is on) is rate limited the same way: `/forgot` 10 per IP
+  per hour and 3 per username per hour, `POST /reset` 10 per IP per 15 minutes. The 429 is the
+  same for every username.
 
 ### Not yet done
 - (Done: AC5 passed on 2026-12-06. A real OrcaSlicer 2.5.3, run on a copy of the owner's config,
@@ -653,7 +721,9 @@ use sudo.
 Run it again at any time. It keeps an existing `users.json` and `.env`. Use `--add-user` to add
 a user (it restarts the server), or `--force` to replace them (a `.bak` copy is kept).
 For a run with no prompts, give `--user NAME` and the password on stdin (`--password-stdin`) or
-in `OCC_PASSWORD`. `bash install.sh --help` lists every option.
+in `OCC_PASSWORD`. Give `--email ADDRESS` (or `OCC_EMAIL`) to put the user's email address in
+`users.json`, for "Forgot password?" (see "Password reset by email" below).
+`bash install.sh --help` lists every option.
 
 `users.json` is mode 0644, because the server runs as uid 10001 and must read it. The script
 makes the install folder mode 0700 instead, so other users of the host can't read the hashes.
@@ -697,6 +767,31 @@ and ports 80 and 443 open to the internet for the certificate.
    Without `--profile https` only the server starts, on `http://127.0.0.1:8080`.
 5. Open `https://orca.example.com/` in a browser. It asks for a username and password (HTTP
    Basic auth, the users from `users.json`). It shows the presets and their history.
+
+### Password reset by email (optional)
+
+Off by default: then only you can reset a password (`set-password`, step 2 above). To let users
+reset their own (section 7, "Password reset by email"), you need an SMTP relay or a mail provider
+account that can send for a `From:` address you own.
+
+1. Give each user an `"email"` in `users.json`, e.g.
+   `{"username": "friend", "password_hash": "...", "display_name": "Friend", "email": "friend@example.com"}`.
+   With install.sh, give `--email` together with `--add-user` (or `--force`).
+2. Put the SMTP password in a file next to `compose.yaml`, readable by uid 10001. Paste the
+   password, press Enter, then Ctrl-D (so it is not in your shell history):
+
+       (umask 077; cat > smtp_password)
+       sudo chown 10001:10001 smtp_password && sudo chmod 0400 smtp_password
+
+3. In `compose.yaml`, remove the `#` in front of the `ORCA_CLOUD_SMTP_*`, `ORCA_CLOUD_MAIL_FROM`
+   and `ORCA_CLOUD_PUBLIC_URL` lines, and in front of `environment:`. Set your values.
+   Also uncomment `secrets:` with `- smtp_password` in the service, and the `smtp_password:`
+   entry under the top-level `secrets:`. With Caddy in front, also set
+   `ORCA_CLOUD_TRUSTED_PROXIES: 1`, so the rate limits see each client and not Caddy.
+4. Restart: `docker compose --profile https up -d`. The log must show
+   `password reset by email: on` (`docker compose logs orca-config-cloud`).
+5. Check it: open `https://orca.example.com/forgot`, type your user name, and open the link in
+   the mail.
 
 ### Point OrcaSlicer at it
 

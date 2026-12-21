@@ -6,6 +6,7 @@
 #   ./install.sh                              # the server on http://127.0.0.1:8080
 #   ./install.sh --domain orca.example.com    # plus Caddy: https://orca.example.com
 #   ./install.sh --add-user --user friend     # another user, on an existing install
+#   ./install.sh --add-user --user friend --email friend@example.com   # ... who can reset by email
 #
 # What it does: clones this repo at a release tag into ./orca-config-cloud, asks for a user name
 # and a password, writes contrib/compose/users.json with the password hash, writes .env for
@@ -35,6 +36,8 @@ Options:
   --version TAG      Release tag to clone (default: $VERSION).
   --src PATH         Use a local checkout of the repo instead of cloning, and build the image from it.
   --user NAME        User name (default: asked). Also OCC_USER.
+  --email ADDRESS    The user's email address, for "Forgot password?" (optional; needs the
+                     ORCA_CLOUD_SMTP_* settings in compose.yaml). Also OCC_EMAIL.
   --password-stdin   Read the password from the first line of stdin (default: asked twice).
                      Also OCC_PASSWORD. There is no option to give it on the command line.
   --domain NAME      Serve https://NAME with Caddy and a Let's Encrypt certificate. NAME must
@@ -63,6 +66,7 @@ dir="orca-config-cloud"
 version="$VERSION"
 src=""
 user="${OCC_USER:-}"
+email="${OCC_EMAIL:-}"
 password_stdin=false
 domain=""
 force=false
@@ -79,6 +83,7 @@ while [ "$#" -gt 0 ]; do
 		--version) need_arg "$@"; version="$2"; shift 2 ;;
 		--src) need_arg "$@"; src="$2"; shift 2 ;;
 		--user) need_arg "$@"; user="$2"; shift 2 ;;
+		--email) need_arg "$@"; email="$2"; shift 2 ;;
 		--password-stdin) password_stdin=true; shift ;;
 		--domain) need_arg "$@"; domain="$2"; shift 2 ;;
 		--force) force=true; shift ;;
@@ -106,6 +111,12 @@ check_user() {
 }
 if [ -n "$user" ]; then
 	check_user "$user"
+fi
+if [ -n "$email" ]; then
+	# Plain addresses only: it goes into users.json as is, so no quotes or backslashes.
+	re='^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
+	[[ "$email" =~ $re ]] ||
+		die "--email must be an address such as me@example.com, not '$email'"
 fi
 if [ -n "$src" ]; then
 	[ -f "$src/contrib/compose/compose.yaml" ] || die "--src $src is not a checkout of orca-config-cloud"
@@ -233,6 +244,10 @@ if [ -n "$domain" ] && [ "$domain" != "$current_domain" ]; then
 fi
 [ -n "$domain" ] || domain="$current_domain"
 
+if [ -n "$email" ] && ! $new_users && ! $add_user; then
+	die "--email is for a user being written: give --add-user, or --force to replace users.json"
+fi
+
 password=""
 if $new_users || $add_user; then
 	if [ -z "$user" ]; then
@@ -317,7 +332,7 @@ if [ -n "$password" ]; then
 	re='^pbkdf2_sha256[$][0-9]+[$][A-Za-z0-9+/=_-]+[$][A-Za-z0-9+/=_-]+$'
 	[[ "$hash" =~ $re ]] ||
 		die "hash-password printed something unexpected; nothing was changed"
-	entry="{\"username\": \"$user\", \"password_hash\": \"$hash\", \"display_name\": \"$user\"}"
+	entry="{\"username\": \"$user\", \"password_hash\": \"$hash\", \"display_name\": \"$user\"${email:+, \"email\": \"$email\"}}"
 
 	if $new_users; then
 		[ ! -f users.json ] || cp users.json users.json.bak
