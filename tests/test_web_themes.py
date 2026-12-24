@@ -139,6 +139,16 @@ class WebThemesTest(ServerCase, unittest.TestCase):
         self.assertEqual(st, 400)
         self.assertEqual(self.net.seen, [])
 
+    def test_a_theme_stored_earlier_is_mapped_by_the_current_rules(self):
+        # the file keeps the VS Code colours, not the page's variables, so no re-import is needed
+        self.themes_dir.mkdir(parents=True, exist_ok=True)
+        (self.themes_dir / "old.json").write_text(json.dumps({"id": "old", "name": "Old", "type": "dark", "colors": {
+            "editor.background": "#202020", "button.background": "#e0a040", "textLink.foreground": "#60a0e0"}}))
+        _, html = self.get("/")
+        rule = re.search(r':root\[data-theme="srv:old"\]\{([^}]*)\}', html).group(1)
+        self.assertIn("--accent:#e0a040;", rule)
+        self.assertIn("--link:#60a0e0;", rule)
+
     # -- deleting ---------------------------------------------------------------------------
     def test_delete_removes_it_from_disk_and_the_picker(self):
         self.import_dark()
@@ -175,6 +185,33 @@ class PageScriptTest(unittest.TestCase):
         from orca_config_cloud import themes, web
         html = web.page("x", "", [{"id": "</script><b>", "name": "n", "type": "dark", "vars": themes.BUILTIN["dark"]}]).decode()
         self.assertNotIn("</script><b>", html)
+
+
+class LinkColourTest(unittest.TestCase):
+    """links take --link; a theme without one, and the built-ins, keep links in --accent"""
+
+    def css(self, **link):
+        from orca_config_cloud import themes, web
+        old = {k: v for k, v in themes.BUILTIN["dark"].items() if k != "--link"}
+        html = web.page("x", "", [{"id": "t", "name": "T", "type": "dark", "vars": {**old, **link}}]).decode()
+        return html[html.index("<style>"):html.index("</style>")]
+
+    def test_links_use_the_link_colour_and_fall_back_to_the_accent(self):
+        css = self.css(**{"--link": "#60a0e0"})
+        self.assertIn("}a{color:var(--link,var(--accent))}", css)
+        self.assertIn("outline:2px solid var(--accent)", css)
+        self.assertRegex(css, r':root\[data-theme="srv:t"\]\{[^}]*--link:#60a0e0;')
+
+    def test_no_link_colour_leaks_into_a_theme_that_has_none(self):
+        # a --link on plain :root (the built-in Light) would win over the fallback in every such theme
+        css = self.css()
+        self.assertIn(':root[data-theme="srv:t"]{', css)
+        self.assertNotIn("--link:", css)
+
+    def test_an_unsafe_link_colour_never_reaches_the_page(self):
+        css = self.css(**{"--link": "red;}body{display:none"})
+        self.assertNotIn("display:none", css)
+        self.assertNotIn("srv:t", css)
 
 
 class NoStateDirTest(unittest.TestCase):

@@ -14,6 +14,9 @@ from __future__ import annotations
 import re
 
 THEME_VARS = ("--bg", "--fg", "--muted", "--line", "--accent", "--add", "--del", "--chg")
+# Set by an imported theme only. Without it the page's links use --accent. The built-ins must not
+# define it: their :root rule also matches under an imported theme, so theirs would win there.
+OPTIONAL_VARS = ("--link",)
 
 BUILTIN = {
     "light": {"--bg": "#fbfaf7", "--fg": "#1d1d1b", "--muted": "#6b6a65", "--line": "#e4e1d8",
@@ -124,7 +127,7 @@ def contrast(a, b) -> float:
     return (la + 0.05) / (lb + 0.05)
 
 
-LINK_MIN_CONTRAST = 3.0
+MIN_CONTRAST = 3.0  # accent and link against the background
 
 
 def theme_type(t: dict) -> str:
@@ -142,11 +145,13 @@ def safe_for_page(t) -> bool:
     """an imported {id, name, type, vars} whose id, type and every var can go into CSS as is"""
     return (isinstance(t, dict) and isinstance(t.get("id"), str) and bool(THEME_ID.fullmatch(t["id"]))
             and t.get("type") in BUILTIN and isinstance(t.get("vars"), dict)
-            and all(_HEX.fullmatch(str(t["vars"].get(k, ""))) for k in THEME_VARS))
+            and all(_HEX.fullmatch(str(t["vars"].get(k, ""))) for k in THEME_VARS)
+            and all(_HEX.fullmatch(str(t["vars"][k])) for k in OPTIONAL_VARS if k in t["vars"]))
 
 
 def vscode_to_theme(t: dict) -> dict:
-    """VS Code theme object -> {name, type, vars}; every var is a #rrggbb this module wrote"""
+    """VS Code theme object -> {name, type, vars}; every var is a #rrggbb this module wrote.
+    --accent and --link follow theme-guide's rules (github.com/dvystrcil/theme-guide, docs/roles.md)."""
     ty = theme_type(t)
     base = BUILTIN[ty]
     c = t.get("colors") if isinstance(t.get("colors"), dict) else {}
@@ -164,21 +169,23 @@ def vscode_to_theme(t: dict) -> dict:
         v = on(key)
         return mix(bg, v, 0.25) if v else None
 
-    def link():  # the first candidate that stands out from the background, as links must
-        for k in ("textLink.foreground", "button.background", "editorLink.activeForeground", "focusBorder"):
+    def readable(*keys):  # the first candidate that stands out from the background
+        for k in keys:
             v = on(k)
-            if v and contrast(v, bg) >= LINK_MIN_CONTRAST:
+            if v and contrast(v, bg) >= MIN_CONTRAST:
                 return v
         return None
 
     fg = on("editor.foreground", "foreground")
     ink = fg or base["--fg"]
+    accent = readable("button.background", "focusBorder", "textLink.foreground") or base["--accent"]
     vars_ = {
         "--bg": bg,
         "--fg": ink,
         "--muted": on("descriptionForeground") or (mix(ink, bg, 0.3) if fg else base["--muted"]),
         "--line": on("panel.border") or (mix(ink, bg, 0.8) if fg else base["--line"]),
-        "--accent": link() or base["--accent"],
+        "--accent": accent,
+        "--link": readable("textLink.foreground") or accent,
         "--add": on("diffEditor.insertedTextBackground") or tint("editorGutter.addedBackground") or base["--add"],
         "--del": on("diffEditor.removedTextBackground") or tint("editorGutter.deletedBackground") or base["--del"],
         "--chg": tint("editorGutter.modifiedBackground") or base["--chg"],

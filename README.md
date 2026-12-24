@@ -401,9 +401,13 @@ outbound HTTPS to the registries. It does not use a proxy. Safeguards:
 | `editor.foreground` (else `foreground`) | text (`--fg`) |
 | `descriptionForeground` | secondary text (`--muted`) |
 | `panel.border` | rules (`--line`) |
-| `textLink.foreground`, `button.background`, `editorLink.activeForeground`, `focusBorder` | links (`--accent`): the first with a contrast of 3:1 or more against the background |
+| `button.background`, `focusBorder`, `textLink.foreground` | the accent, used for focus outlines (`--accent`): the first with a contrast of 3:1 or more against the background |
+| `textLink.foreground` | links (`--link`), if its contrast is 3:1 or more against the background; else the accent |
 | `diffEditor.insertedTextBackground` / `removedTextBackground` (else the gutter colours) | added / removed rows (`--add`, `--del`) |
 | `editorGutter.modifiedBackground` | changed rows (`--chg`) |
+
+The accent and link rules are those of [theme-guide](https://github.com/dvystrcil/theme-guide)
+(`docs/roles.md`). The built-in themes set no `--link`: their links use the accent.
 
 Translucent colours are flattened over the background. Any missing key falls back to the
 built-in Light or Dark, chosen by the theme's `type`. The tests map
