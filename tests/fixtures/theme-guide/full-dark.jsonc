@@ -1,0 +1,25 @@
+// Synthetic test theme written for theme-guide. Not derived from any published theme.
+{
+  "name": "Fixture Full Dark",
+  "type": "dark",
+  "colors": {
+    /* surfaces */
+    "editor.background": "#202020",
+    "editor.foreground": "#e0e0e0",
+    "descriptionForeground": "#a0a0a0",
+    "panel.border": "#404040",
+    "editorGroupHeader.tabsBackground": "#181818",
+    "titleBar.activeBackground": "#101010",
+    // accents
+    "button.background": "#e0a040",
+    "button.foreground": "#101010",
+    "button.secondaryBackground": "#ffffff20",
+    "textLink.foreground": "#60a0e0",
+    "list.hoverBackground": "#e0a04040",
+    "terminal.ansiBlue": "#6090f0",
+    "terminal.ansiGreen": "#60c060",
+    "terminal.ansiYellow": "#e0c040",
+    "terminal.ansiRed": "#f06060",
+    "note": "a // inside a string is not a comment",
+  },
+}

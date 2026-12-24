@@ -1,0 +1,9 @@
+{
+  "name": "Fixture Low Contrast Accent",
+  "colors": {
+    "editor.background": "#202020",
+    "editor.foreground": "#e0e0e0",
+    "button.background": "#252525",
+    "focusBorder": "#40c0a0"
+  }
+}

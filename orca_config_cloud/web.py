@@ -13,7 +13,7 @@ from .overrides import _split_serialized, compute_overrides
 
 CSS = """
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
-main{max-width:1100px;margin:0 auto;padding:24px}footer{margin-top:32px;font-size:13px}a{color:var(--accent)}h1{font-size:22px;margin:0 0 4px}
+main{max-width:1100px;margin:0 auto;padding:24px}footer{margin-top:32px;font-size:13px}a{color:var(--link,var(--accent))}h1{font-size:22px;margin:0 0 4px}
 h2{font-size:16px;margin:28px 0 8px;text-transform:capitalize}.muted{color:var(--muted)}
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-weight:600;color:var(--muted);font-size:13px}td code,pre{font:13px ui-monospace,monospace;white-space:pre-wrap;word-break:break-all;margin:0}
@@ -52,7 +52,8 @@ FORGOT_FOOTER = b'<footer class="muted"><a href="/forgot?from=web">Forgot passwo
 
 
 def _vars(values: dict, ctype: str) -> str:
-    return "".join(f"{k}:{values[k]};" for k in themes.THEME_VARS) + f"color-scheme:{ctype}"
+    names = themes.THEME_VARS + tuple(k for k in themes.OPTIONAL_VARS if k in values)
+    return "".join(f"{k}:{values[k]};" for k in names) + f"color-scheme:{ctype}"
 
 
 def theme_css(imported) -> str:
