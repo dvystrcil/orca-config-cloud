@@ -204,7 +204,7 @@ WARNING: `docker compose down -v` deletes the `occ-data` volume, and with it the
 
 ### Upgrading
 
-1. Change the tag in the `build:` line of `compose.yaml`, for example `#v0.4.0` to the new
+1. Change the tag in the `build:` line of `compose.yaml`, for example `#v0.4.1` to the new
    release (`gh release list --repo dvystrcil/orca-config-cloud`).
 2. Rebuild and restart:
 
