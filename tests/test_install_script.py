@@ -138,6 +138,11 @@ class StaticTest(unittest.TestCase):
         self.assertRegex(text, r"(?m)^set -euo pipefail$")
         self.assertRegex(text, r'(?m)^VERSION="?v\d+\.\d+\.\d+"?$')
 
+    def test_compose_file_builds_the_same_version(self):
+        version = re.search(r'(?m)^VERSION="?(v[\d.]+)"?$', SCRIPT.read_text()).group(1)
+        compose = (REPO / "contrib" / "compose" / "compose.yaml").read_text()
+        self.assertIn(f"orca-config-cloud.git#{version}\n", compose)
+
     def test_never_deletes_volumes_or_uses_sudo(self):
         code = "\n".join(l for l in SCRIPT.read_text().splitlines() if not l.lstrip().startswith("#"))
         self.assertNotRegex(code, r"down\s+-v|--volumes")
@@ -184,6 +189,23 @@ class FreshInstallTest(InstallScriptTestCase):
         self.assertEqual(len(clones), 1, clones)
         self.assertIn(f"--depth 1 --branch {version} https://github.com/dvystrcil/orca-config-cloud.git", clones[0])
         self.assertTrue(clones[0].endswith(str(self.h.install_dir)))
+
+    def test_builds_the_tag_it_cloned(self):
+        # The compose.yaml in a tag was committed before that tag, so its build: line can name
+        # an older release.
+        for args in ((), ("--version", "v9.8.7")):
+            with self.subTest(args=args):
+                h = self.harness()
+                r = self.install(h, *args)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                tag = re.search(r"clone .*--branch (\S+) ", h.log("git")).group(1)
+                builds = re.findall(r"(?m)^    build: (.*)$", (h.compose_dir / "compose.yaml").read_text())
+                self.assertEqual(builds, [f"https://github.com/dvystrcil/orca-config-cloud.git#{tag}"])
+
+    def test_prints_the_qfs_steps_before_the_config_file_steps(self):
+        out = connect_section(self.r.stdout)
+        self.assertIn("Quality-First Slicer", out)
+        self.assertLess(out.index('Type http://127.0.0.1:8080 in the "Server" field'), out.index("OrcaSlicer.conf"))
 
     def test_users_file_holds_the_hash(self):
         self.assertEqual(self.h.users(), [{"username": "me", "password_hash": STUB_HASH, "display_name": "me"}])
@@ -258,6 +280,7 @@ class ConnectOrcaTest(InstallScriptTestCase):
     def test_caution_comes_before_the_steps(self):
         h = self.harness()
         sec = connect_section(self.install(h).stdout)
+        sec = sec[sec.index("\nStock OrcaSlicer\n"):]
         caution = sec.index("CAUTION: Close OrcaSlicer")
         self.assertLess(caution, sec.index("\n1. "))
         self.assertLess(sec.index("\n1. "), sec.index("\n4. "))

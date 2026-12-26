@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Install orca-config-cloud with Docker Compose: one command for README section 8,
-# "Run it yourself with Docker Compose". For Linux and macOS (on Windows, run it in WSL2 with
+# Install orca-config-cloud with Docker Compose: one command for the README
+# section "Run it yourself with Docker Compose". For Linux and macOS (on Windows, run it in WSL2 with
 # Docker Desktop). It needs docker with the Compose v2 plugin, and git. It does not use sudo.
 #
 #   ./install.sh                              # the server on http://127.0.0.1:8080
@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-VERSION="v0.3.1"
+VERSION="v0.4.0"
 REPO_URL="https://github.com/dvystrcil/orca-config-cloud.git"
 IMAGE="orca-config-cloud:local"  # the image: name in compose.yaml
 WAIT_TIMEOUT=300                  # seconds for the server to become healthy
@@ -29,7 +29,7 @@ usage() {
 	cat <<EOF
 Usage: install.sh [options]
 
-Installs the orca-config-cloud server with Docker Compose (README section 8).
+Installs the orca-config-cloud server with Docker Compose. The README explains each step.
 
 Options:
   --dir DIR          Install folder (default: ./orca-config-cloud). An existing install is reused.
@@ -125,8 +125,9 @@ fi
 
 # --- the OrcaSlicer steps ------------------------------------------------------------------
 
-# Prints the "Connect OrcaSlicer" steps for server URL $1 and login user $2 (may be empty).
-# The folders are Orca's default_data_dir() at v2.5.3 (README section 8).
+# Prints the "Connect OrcaSlicer" steps for QFS and then for stock OrcaSlicer, for server URL
+# $1 and login user $2 (may be empty).
+# The folders are Orca's default_data_dir() at v2.5.3 (README, "Stock OrcaSlicer").
 connect_orca() {
 	local url="$1" login="$2" note=""
 	case "$url" in
@@ -134,7 +135,7 @@ connect_orca() {
 		*) note="
 NOTE: $url is plain HTTP and works only for an OrcaSlicer on this machine (not tested
 with Orca). OrcaSlicer on another machine needs HTTPS, because it checks the server's TLS
-certificate. For that, run install.sh again with --domain NAME (README section 8).
+certificate. For that, run install.sh again with --domain NAME.
 " ;;
 	esac
 	if [ -n "$login" ]; then
@@ -148,6 +149,20 @@ Connect OrcaSlicer
 
 Server URL: $url
 $note
+Quality-First Slicer (QFS)
+--------------------------
+
+QFS (https://github.com/dvystrcil/OrcaSlicer) has a field for the server:
+
+1. In Preferences, turn "Stealth mode" off and "Auto sync user presets" on.
+2. Open the Login dialog.
+3. Type $url in the "Server" field, then click "Use".
+4. Log in with $login.
+5. Check your presets in the web UI at $url/.
+
+Stock OrcaSlicer
+----------------
+
 CAUTION: Close OrcaSlicer completely before you edit OrcaSlicer.conf. Orca writes the file
 again when it closes, so an edit made while Orca runs is lost.
 
@@ -289,6 +304,9 @@ else
 	else
 		say "Cloning orca-config-cloud $version into $dir"
 		git clone --quiet --depth 1 --branch "$version" "$REPO_URL" "$dir"
+		# The compose.yaml in a tag can name an older release: build the one that was cloned.
+		sed "s|^\( *build: $REPO_URL#\).*|\1$version|" "$compose_dir/compose.yaml" >"$compose_dir/compose.yaml.tmp"
+		mv "$compose_dir/compose.yaml.tmp" "$compose_dir/compose.yaml"
 	fi
 fi
 if [ -n "$src" ]; then
@@ -343,7 +361,7 @@ if [ -n "$password" ]; then
 		head_part="${content%]*}"
 		tail_part="]${content##*]}"
 		[ "${tail_part//[[:space:]]/}" = "]}" ] ||
-			die "users.json does not end with ']}'; add '$user' by hand (README section 8)"
+			die "users.json does not end with ']}'; add '$user' by hand (README, \"Steps by hand\")"
 		while :; do
 			case "$head_part" in
 				*[[:space:]]) head_part="${head_part%?}" ;;
