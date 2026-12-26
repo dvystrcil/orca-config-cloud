@@ -20,7 +20,7 @@ DONE = "Password changed. Sign in again in OrcaSlicer."
 def _page(title: str, body: str, script: str = "") -> bytes:
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>{escape(title)} · orca-config-cloud</title>
+<meta name="referrer" content="same-origin"><title>{escape(title)} · orca-config-cloud</title>
 <style>{STYLE}</style></head>
 <body><main>{body}</main>{f"<script>{script}</script>" if script else ""}</body></html>
 """.encode("utf-8")

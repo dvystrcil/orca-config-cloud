@@ -47,6 +47,16 @@ class ResetCase(ServerCase):
         return self.call("POST", "/reset", {"token": token, "password": p1,
                                             "password2": p1 if p2 is None else p2}, headers)
 
+    def browser_origin(self, headers, page):
+        """The Origin a browser sends when a form on this page posts to its own server.
+
+        Fetch spec, "append a request Origin header": the policy no-referrer turns it into
+        "null", even for a same-origin POST. The last policy set wins: the meta tag, if any.
+        """
+        meta = re.search(r'<meta name="referrer" content="([^"]+)"', page)
+        policy = meta.group(1) if meta else headers.get("Referrer-Policy", "")
+        return "null" if policy == "no-referrer" else self.base
+
     def can_log_in(self, password):
         _, challenge = pkce_pair()
         st, _ = self.request("POST", "/auth/v1/authorize", {"username": USERNAME, "password": password,
@@ -75,15 +85,29 @@ class ForgotResetTest(ResetCase, unittest.TestCase):
         token = self.link_token()
         st, headers, page = self.call("GET", "/reset?" + urlencode({"token": token}))
         self.assertEqual(st, 200)
-        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+        self.assertEqual(headers["Referrer-Policy"], "same-origin")
         self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
         self.assertEqual(page.count('type="password"'), 2)
         st, headers, page = self.post_reset(token)
         self.assertEqual(st, 200)
         self.assertIn(DONE, page)
-        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+        self.assertEqual(headers["Referrer-Policy"], "same-origin")
         self.assertTrue(self.can_log_in(NEW))
         self.assertFalse(self.can_log_in(PASSWORD))
+
+    def test_reset_forms_work_from_a_browser(self):
+        _, headers, page = self.call("GET", "/forgot")
+        st, body = self.forgot(headers={"Origin": self.browser_origin(headers, page)})
+        self.assertEqual(st, 200, body)
+        token = self.link_token()
+        _, headers, page = self.call("GET", "/reset?" + urlencode({"token": token}))
+        st, _, body = self.post_reset(token, headers={"Origin": self.browser_origin(headers, page)})
+        self.assertEqual(st, 200, body)
+        self.assertTrue(self.can_log_in(NEW))
+
+    def test_reset_refuses_an_opaque_origin(self):
+        self.assertEqual(self.forgot(headers={"Origin": "null"})[0], 403)
+        self.assertEqual(self.mail.sent, [])
 
     def test_reset_signs_the_user_out_of_orcaslicer(self):
         session = self.login_session()

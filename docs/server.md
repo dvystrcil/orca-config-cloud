@@ -204,9 +204,10 @@ sequenceDiagram
   `set-password` from another process) makes the user's links stop working.
 - **A reset is a password change** ([Changing a password](#changing-a-password-set-password)): the hash goes to `passwords.json`, and
   every OrcaSlicer of that user signs in again. A later edit of the users file still wins.
-- **Pages:** `/reset` sends `Referrer-Policy: no-referrer`, so the token in its URL is never
-  sent on to another site. The request log never has query strings, so it has no tokens. Both
-  forms refuse cross-site posts.
+- **Pages:** both pages send `Referrer-Policy: same-origin`, so the token in the URL of `/reset`
+  is never sent on to another site. (With `no-referrer`, browsers post the forms with
+  `Origin: null`, which the server refuses.) The request log never has query strings, so it has
+  no tokens. Both forms refuse cross-site posts.
 - **Mail:** standard-library `smtplib`. Port 465 is implicit TLS; any other port must offer
   STARTTLS. The relay's certificate is checked. The password is read once at start from
   `--smtp-password-file`, a mounted file; there is no setting for the value itself. A send
