@@ -270,8 +270,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- password reset by email (#24) ------------------------------------------------------
     def _reset_html(self, body: bytes, status=200):
-        # The reset link carries its token in the URL: never send it on as a Referer.
-        self._html(body, status, {"Referrer-Policy": "no-referrer"})
+        # The reset link carries its token in the URL: never send it to another site as a Referer.
+        # Not "no-referrer": browsers then post the form with "Origin: null", which _same_origin refuses.
+        self._html(body, status, {"Referrer-Policy": "same-origin"})
 
     def _reset_flow(self, method, path, query):
         mailer = self.server.reset_mail
