@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-VERSION="v0.4.0"
+VERSION="v0.4.1"
 REPO_URL="https://github.com/dvystrcil/orca-config-cloud.git"
 IMAGE="orca-config-cloud:local"  # the image: name in compose.yaml
 WAIT_TIMEOUT=300                  # seconds for the server to become healthy
