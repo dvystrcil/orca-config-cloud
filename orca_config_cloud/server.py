@@ -90,8 +90,6 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
     def _html(self, body: bytes, status=200, headers=None):
-        if self.server.reset_mail is not None:
-            body = body.replace(web.FOOTER_SLOT, web.FORGOT_FOOTER, 1)
         self._send(status, body, "text/html; charset=utf-8",
                    {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
                     "script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'",

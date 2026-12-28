@@ -264,12 +264,11 @@ class ResetLinksTest(ResetCase, unittest.TestCase):
         self.assertTrue(headers["Content-Type"].startswith("text/html"))
         self.assertIn('href="/forgot?from=web"', page)
 
-    def test_reset_web_ui_footer_links_forgot(self):
-        st, _, page = self.call("GET", "/", headers=self.basic())
-        self.assertEqual(st, 200)
-        self.assertIn('href="/forgot?from=web"', page)
-        st, _, page = self.call("GET", "/themes", headers=self.basic())
-        self.assertIn('href="/forgot?from=web"', page)
+    def test_reset_signed_in_pages_have_no_forgot_link(self):
+        for path in ("/", "/themes"):
+            st, _, page = self.call("GET", path, headers=self.basic())
+            self.assertEqual(st, 200, path)
+            self.assertNotIn("/forgot", page, path)
 
 
 class ResetLinksOffTest(ResetCase, unittest.TestCase):

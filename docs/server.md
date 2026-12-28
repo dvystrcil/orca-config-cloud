@@ -188,9 +188,9 @@ sequenceDiagram
 ```
 
 - **Where the links are:** "Forgot password?" under the Sign in button on `/orcaslicer-login`
-  (the page OrcaSlicer opens to log in), on the web UI's 401 page (the browser shows it when you
-  cancel its password prompt), and in every web UI page footer. `/forgot` asks for a username
-  only.
+  (the page OrcaSlicer opens to log in), and on the web UI's 401 page (the browser shows it when
+  you cancel its password prompt). Pages you see when signed in have no such link. `/forgot` asks
+  for a username only.
 - **The same answer for everyone:** `/forgot` always answers "If that account has an email
   address, a link is on its way.", with the same status. That is true for a known user, an
   unknown one, and one without an email. The lookup and the mail run on a background thread,
